@@ -238,6 +238,15 @@ export function contextText(ctx) {
 
 // ---- tasks --------------------------------------------------------------------
 
+/** One line placing the app's size (rating count) against its tracked competitors, for keyword ambition. */
+export function appSizeLine(ctx) {
+  const n = ctx.app.ratings;
+  const tier = n == null ? 'unknown size' : n < 100 ? 'new/tiny app' : n < 1000 ? 'small app' : n < 10000 ? 'mid-size app' : n < 100000 ? 'large app' : 'very large app';
+  const comp = (ctx.competitors || []).map((c) => c.ratings).filter((r) => r != null).sort((a, b) => a - b);
+  const median = comp.length ? comp[Math.floor(comp.length / 2)] : null;
+  return `APP SIZE: ${tier}${n != null ? ` (${n} ratings)` : ''}${median != null ? `; tracked competitors' median ${median} ratings` : ''}.`;
+}
+
 const KEYWORD_SCHEMA = {
   type: 'object',
   properties: {
@@ -249,13 +258,24 @@ const KEYWORD_SCHEMA = {
           term: { type: 'string' },
           reason: { type: 'string' },
           priority: { type: 'string', enum: ['high', 'medium', 'low'] },
+          competition: { type: 'string', enum: ['low', 'medium', 'high'] },
         },
-        required: ['term', 'reason', 'priority'],
+        required: ['term', 'reason', 'priority', 'competition'],
+        additionalProperties: false,
+      },
+    },
+    summary: { type: 'string' },
+    avoid: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { term: { type: 'string' }, reason: { type: 'string' } },
+        required: ['term', 'reason'],
         additionalProperties: false,
       },
     },
   },
-  required: ['keywords'],
+  required: ['summary', 'keywords', 'avoid'],
   additionalProperties: false,
 };
 
@@ -266,8 +286,15 @@ const TASKS = {
   keywords: {
     effort: 'medium', maxTokens: 8000, schema: KEYWORD_SCHEMA,
     parts: { description: 1200, reviews: { max: 12, chars: 160, budget: 1600 } },
-    prompt: (c) => `Suggest 20 NEW keywords (not in KEYWORDS) to target on ${c.app.store} ${c.app.country}, in the language people there search in.
-Mix head terms and long-tail phrases real users type; use review and competitor wording as signals. Lowercase, 1-4 words.
+    prompt: (c) => `${appSizeLine(c)}
+Suggest 20 NEW keywords (not in KEYWORDS) to target on ${c.app.store} ${c.app.country}, in the language people there search in.
+Match ambition to the app's size: a small app can't outrank apps with 10-100x its ratings, so favour specific long-tail phrases and niches
+the big apps ignore; only a large app should get mostly head terms. Calibrate with KEYWORDS: where it already ranks (and those diffs) shows what it can win.
+Use review and competitor wording as signals. Lowercase, 1-4 words.
+competition: how strong the apps ranking for the term likely are (high = big established apps). priority: worth targeting for THIS app now,
+weighing demand against competition for its size (a high-competition head term is low priority for a small app).
+summary: 2-3 sentences on the strategy behind this list (what kind of terms and why, given the app's size and competition).
+avoid: 3-6 tempting terms you deliberately left out (obvious head terms, competitor brands, off-topic), not ones in KEYWORDS.
 Keep each reason under 12 words.`,
   },
   rewrite: {

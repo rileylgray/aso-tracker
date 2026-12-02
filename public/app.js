@@ -664,10 +664,19 @@ function rewriteView(r, runId) {
 function keywordList(result, fresh, country) {
   const list = result?.keywords || [];
   const pr = { high: 0, medium: 1, low: 2 };
+  const avoid = result?.avoid || [];
   return `${fresh ? `<div class="row"><h3>Suggested keywords for ${ccLabel(country)}</h3><span class="spacer"></span><button class="btn small" data-addall="${country}">Track all high priority</button></div>` : ''}
-    <table><tbody>${[...list].sort((a, b) => pr[a.priority] - pr[b.priority]).map((k) => `<tr>
-      <td><b>${esc(k.term)}</b></td><td><span class="badge">${esc(k.priority)}</span></td><td class="small muted">${esc(k.reason)}</td>
-      <td><button class="btn small" data-addkw="${esc(k.term)}" data-country="${esc(country || '')}">+ Track</button></td></tr>`).join('')}</tbody></table>`;
+    ${result?.summary ? `<p>${esc(result.summary)}</p>` : ''}
+    <table><thead><tr><th>Keyword</th>
+      <th title="How worth targeting this is for your app right now, weighing search demand against competition for an app your size">Priority</th>
+      <th title="How strong the apps already ranking for this term likely are (Claude's estimate; track it to get a measured difficulty)">Competition</th>
+      <th>Why</th><th></th></tr></thead>
+    <tbody>${[...list].sort((a, b) => pr[a.priority] - pr[b.priority]).map((k) => `<tr data-priority="${esc(k.priority)}">
+      <td><b>${esc(k.term)}</b></td><td><span class="badge">${esc(k.priority)}</span></td><td class="small">${esc(k.competition || '-')}</td><td class="small muted">${esc(k.reason)}</td>
+      <td><button class="btn small" data-addkw="${esc(k.term)}" data-country="${esc(country || '')}">+ Track</button></td></tr>`).join('')}</tbody></table>
+    ${avoid.length ? `<h4 style="margin:16px 0 6px">Avoiding</h4>
+    <table><thead><tr><th>Keyword</th><th>Why not</th></tr></thead><tbody>${avoid.map((a) => `<tr>
+      <td>${esc(a.term)}</td><td class="small muted">${esc(a.reason)}</td></tr>`).join('')}</tbody></table>` : ''}`;
 }
 
 function wireKeywordAdds(root, app) {
@@ -678,7 +687,7 @@ function wireKeywordAdds(root, app) {
     loadApps();
   }); });
   root.querySelectorAll('[data-addall]').forEach((b) => { b.onclick = () => busy(b, async () => {
-    const terms = [...root.querySelectorAll('tr')].filter((tr) => tr.querySelector('.badge')?.textContent === 'high').map((tr) => tr.querySelector('[data-addkw]').dataset.addkw);
+    const terms = [...root.querySelectorAll('tr[data-priority="high"]')].map((tr) => tr.querySelector('[data-addkw]').dataset.addkw);
     const r = await api(`/apps/${app.id}/keywords`, { body: { terms, countries: [b.dataset.addall] } });
     toast(`Tracking ${r.added} keywords`);
     loadApps();
