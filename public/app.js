@@ -70,6 +70,8 @@ function deltaCell(now, before) {
   return `<span class="delta ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'}${Math.abs(d)}</span>`;
 }
 const meter = (v, cls = '') => (v == null ? '<span class="muted small">–</span>' : `<div class="meter ${cls}"><div class="track"><div class="fill" style="width:${v}%"></div></div><span>${v}</span></div>`);
+const ktok = (n) => (n == null ? '?' : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+const tokens = (r) => (r?.input_tokens != null ? `${ktok(r.input_tokens)} in · ${ktok(r.output_tokens)} out tokens` : '');
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 // ---- state + status bar -------------------------------------------------------
@@ -524,6 +526,7 @@ async function tabClaude(el, ctx) {
   const label = { keywords: 'Keyword suggestions', metadata: 'Metadata rewrite', reviews: 'Review analysis', ask: 'Question' };
   el.innerHTML = `<div class="stack">
     ${ai?.provider === 'none' ? `<div class="card" style="border-color:var(--warn)"><b>Claude isn't connected.</b> <span class="muted">${esc(ai.help)}</span></div>` : `<p class="small muted" style="margin:0">Using ${ai?.provider === 'api' ? `the Anthropic API (${esc(ai.model)})` : 'your Claude Code login'}. Claude sees this app's <b>${STORE[st]}</b> data for <b>${esc(COUNTRIES[cc] || cc.toUpperCase())}</b>: metadata, keywords, competitors and recent reviews. Switch platform or country above to change that.</p>`}
+    ${ai?.usage_30d?.runs ? `<p class="small muted" style="margin:0">Last 30 days: ${ai.usage_30d.runs} Claude runs, ${ktok(ai.usage_30d.input_tokens)} input + ${ktok(ai.usage_30d.output_tokens)} output tokens. Identical requests within 24h reuse the earlier answer at no cost.</p>` : ''}
     <div class="ai-actions">
       <button class="btn ai-action" data-task="keywords"><b>Suggest keywords</b><span>20 new terms for ${ccLabel(cc)}, one click to track</span></button>
       <button class="btn ai-action" data-task="metadata"><b>Optimise metadata</b><span>Title / ${st === 'ios' ? 'subtitle / keyword field' : 'short description'} options</span></button>
@@ -533,18 +536,24 @@ async function tabClaude(el, ctx) {
       <input type="text" id="question" placeholder="Ask anything, e.g. “Why did I drop for couple games?” or “Which keywords should I drop?”" style="flex:1;min-width:240px">
       <button class="btn primary" id="askBtn">Ask Claude</button></div></div>
     <div class="card" id="aiOut" hidden></div>
-    ${runs.length ? `<div class="card"><h3>Earlier results</h3>${runs.map((r) => `<details class="run"><summary>${label[r.kind] || r.kind}${r.input ? `: “${esc(r.input.slice(0, 80))}”` : ''} · ${r.store ? STORE[r.store] : ''} ${r.country ? r.country.toUpperCase() : ''} · ${ago(r.created_at)}</summary>
+    ${runs.length ? `<div class="card"><h3>Earlier results</h3>${runs.map((r) => `<details class="run"><summary>${label[r.kind] || r.kind}${r.input ? `: “${esc(r.input.slice(0, 80))}”` : ''} · ${r.store ? STORE[r.store] : ''} ${r.country ? r.country.toUpperCase() : ''} · ${ago(r.created_at)}${r.input_tokens != null ? ` · ${ktok(r.input_tokens + r.output_tokens)} tokens` : ''}</summary>
       <div class="md">${r.kind === 'keywords' ? keywordList(JSON.parse(r.output || '{}'), false, r.country) : md(r.output)}</div></details>`).join('')}</div>` : ''}
   </div>`;
 
   const out = $('#aiOut');
-  const run = (task, btn, question) => busy(btn, async () => {
+  const run = (task, btn, question, force = false) => busy(btn, async () => {
     out.hidden = false;
     out.innerHTML = '<p class="muted"><span class="spinner"></span> Claude is thinking. This can take up to a minute.</p>';
     try {
-      const { result } = await api(`/apps/${app.id}/ai/${task}`, { body: { store: st, country: cc, question } });
-      out.innerHTML = task === 'keywords' ? keywordList(result, true, cc) : `<div class="md">${md(result)}</div>`;
+      const res = await api(`/apps/${app.id}/ai/${task}`, { body: { store: st, country: cc, question, force } });
+      const meta = res.cached
+        ? `<div class="row small muted" style="margin-bottom:8px">Reused the answer from ${ago(res.run.created_at)}: the data hasn't changed, so no tokens were used. <button class="btn small" id="rerun">Run again</button></div>`
+        : `<div class="small muted" style="margin-bottom:8px">${tokens(res.run)}</div>`;
+      out.innerHTML = meta + (task === 'keywords' ? keywordList(res.result, true, cc) : `<div class="md">${md(res.result)}</div>`);
       wireKeywordAdds(out, app);
+      const again = $('#rerun');
+      if (again) again.onclick = () => run(task, again, question, true);
+      if (!res.cached) loadStatus();
     } catch (e) {
       out.innerHTML = `<p style="color:var(--bad)">${esc(e.message)}</p>`;
     }

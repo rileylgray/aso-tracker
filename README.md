@@ -1,5 +1,8 @@
 # ASO Tracker
 
+[![CI](https://github.com/rileylgray/aso-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/rileylgray/aso-tracker/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A self-hosted App Store Optimization dashboard that runs on your own computer. It tracks keyword rankings
 for **as many apps as you like**, on **both the Apple App Store and Google Play**, in **any number of
 countries**, alongside your **competitors**. It also connects to **your own Claude** for keyword ideas,
@@ -22,6 +25,7 @@ There are no accounts, no paid data APIs and no usage limits. Everything is stor
 9. [Updating, backups and resetting](#9-updating-backups-and-resetting)
 10. [Troubleshooting](#10-troubleshooting)
 11. [Where the data comes from](#11-where-the-data-comes-from)
+12. [Contributing](#12-contributing)
 
 ---
 
@@ -139,6 +143,25 @@ Claude always works on the **platform and country you have selected**. It sees t
 keywords with ranks/popularity/difficulty, competitors and recent reviews, and writes keyword suggestions in that
 country's language.
 
+### Keeping token usage low
+
+Every Claude feature is built to use as few tokens as possible without hurting the answers:
+
+| Saving | How |
+|---|---|
+| **Send only what each task needs** | Review analysis gets reviews but no description or competitors; metadata rewrites get the description and keywords but only a few reviews; and so on. |
+| **Compact format** | Data is sent as short `term\|rank\|pop\|diff` style tables, not JSON. Descriptions and reviews are trimmed, whitespace collapsed, duplicate and empty reviews dropped, and reviews capped by a character budget (1–3★ first for review analysis, since they hold most of the signal). Together this is **~75–80% fewer input tokens** than sending everything. |
+| **Short answers** | Prompts ask for no preamble, word limits, and 12-word reasons on keyword suggestions. |
+| **Right-sized effort** | Keyword suggestions and metadata rewrites use `medium` effort; review summaries and questions use `low`. Effort mostly controls hidden "thinking" tokens. |
+| **Lean Claude Code calls** | With the Claude Code option, the tracker runs `claude` from a temp folder with no tools, MCP servers, project settings or skills, which cuts its fixed overhead from ~5.5k to ~1.4k input tokens per call. |
+| **Reuse instead of re-ask** | If you run the same task on the same data within 24 hours, the earlier answer is shown instead (zero tokens). Click **Run again** to force a fresh one. |
+
+Each answer shows the tokens it used, and the Claude tab shows your last-30-day total. Typical runs with real
+data: about 2.5–6k input tokens and 0.7–2.5k output tokens each.
+
+To spend even less, set `ASO_CLAUDE_MODEL=claude-sonnet-5-5` (API) or `ASO_CLAUDE_CLI_MODEL=sonnet`
+(Claude Code) in `.env`, or force `ASO_CLAUDE_EFFORT=low`.
+
 ## 6. Use your data from Claude Code / Claude Desktop (MCP)
 
 The repo includes an MCP server (`src/mcp.js`) so Claude can query and manage your tracker directly. Its tools
@@ -202,7 +225,8 @@ what you need:
 | `ANTHROPIC_API_KEY` | – | Use the Anthropic API for Claude features |
 | `ASO_AI_PROVIDER` | auto | Force `api` or `cli` |
 | `ASO_CLAUDE_MODEL` | `claude-opus-5-5` | Model when using the API |
-| `ASO_CLAUDE_EFFORT` | `medium` | API effort: `low`, `medium` or `high` |
+| `ASO_CLAUDE_EFFORT` | per task | Force one effort for every task: `low`, `medium` or `high` |
+| `ASO_AI_CACHE_HOURS` | `24` | Reuse an identical earlier Claude answer for this long; `0` turns reuse off |
 | `ASO_CLAUDE_CLI_MODEL` | CLI default | Model alias for Claude Code, e.g. `sonnet` or `opus` |
 | `PORT` | `4321` | Web server port |
 | `HOST` | `127.0.0.1` | Set `0.0.0.0` to open it to your LAN (it has no login, so never expose it to the internet) |
@@ -251,6 +275,14 @@ Good to know:
 - The stores only expose recent reviews (Apple: last ~500 per country; Play: newest ~150 per fetch), so your
   review archive grows the longer the tracker runs.
 
+## 12. Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). In short: fork, branch, run `npm test`,
+and open a pull request. Every pull request needs passing CI and the maintainer's approval before it's
+merged. Report security issues privately ([SECURITY.md](SECURITY.md)).
+
+Licensed under the [MIT License](LICENSE).
+
 ## Project layout
 
 ```
@@ -262,4 +294,5 @@ src/mcp.js            MCP server for Claude Code / Desktop
 src/cli.js            npm run refresh / report
 src/db.js             SQLite schema + queries (node:sqlite, nothing to compile)
 public/               dashboard (vanilla JS + Chart.js, no build step)
+test/                 offline tests (npm test)
 ```

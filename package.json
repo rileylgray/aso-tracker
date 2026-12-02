@@ -12,7 +12,8 @@
     "dev": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --watch src/server.js",
     "refresh": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/cli.js refresh",
     "report": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/cli.js report",
-    "mcp": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/mcp.js"
+    "mcp": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/mcp.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
@@ -22,5 +23,10 @@
     "google-play-scraper": "^10.1.4",
     "marked": "^16.4.1",
     "zod": "^4.1.12"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rileylgray/aso-tracker.git"
   }
 }

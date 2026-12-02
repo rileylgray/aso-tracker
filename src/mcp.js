@@ -6,10 +6,11 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { q, appDetail } from './db.js';
 import * as tracker from './tracker.js';
-import { buildContext, pickScope } from './ai.js';
+import { buildContext, contextText, pickScope } from './ai.js';
 
 const server = new McpServer({ name: 'aso-tracker', version: '2.0.0' });
-const text = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2) }] });
+// Compact JSON (no indentation) keeps tool results small in Claude's context.
+const text = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj) }] });
 const appId = z.number().int().describe('App id from list_apps');
 const store = z.enum(['ios', 'android']).describe('ios = App Store, android = Google Play');
 const country = z.string().describe('2-letter country code, e.g. us, gb, de');
@@ -30,28 +31,32 @@ server.registerTool('list_apps', {
 server.registerTool('overview', {
   description: 'One row per app × platform × country: keywords tracked, how many rank top 10 / top 50, and 7-day risers and fallers.',
   inputSchema: {},
-}, async () => text(tracker.overview()));
+}, async () => text(tracker.overview().map(({ icon, movers, ...r }) => ({ ...r, top_movers: movers.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 5) }))));
 
 server.registerTool('get_app_overview', {
   description: 'Full ASO picture for one app on one platform in one country: metadata, tracked keywords with rank/popularity/difficulty, competitors, recent reviews. Defaults to the first platform and country.',
-  inputSchema: { app_id: appId, store: store.optional(), country: country.optional(), review_limit: z.number().int().optional() },
-}, async ({ app_id, store, country, review_limit }) => text(buildContext(app_id, { store, country: country?.toLowerCase() }, { reviews: review_limit ?? 40 })));
+  inputSchema: { app_id: appId, store: store.optional(), country: country.optional(), review_limit: z.number().int().optional().describe('Recent reviews to include (default 15)') },
+}, async ({ app_id, store, country, review_limit }) => text(contextText(buildContext(app_id, { store, country: country?.toLowerCase() }, {
+  reviews: { max: review_limit ?? 15, chars: 220, budget: 6000 },
+}))));
 
 server.registerTool('keyword_rank_history', {
-  description: 'Rank history and current top 10 for one tracked keyword (rank null = not in the results checked).',
+  description: 'Rank history as [date, rank] pairs (default 30 days; rank null = not in results) and the current top 10 for one tracked keyword.',
   inputSchema: { app_id: appId, term: z.string(), country, store: store.optional(), days: z.number().int().optional() },
 }, async ({ app_id, term, country, store, days }) => {
   const kw = q.findKeyword(app_id, country.toLowerCase(), term.toLowerCase().trim());
   if (!kw) return text(`"${term}" is not tracked in ${country.toUpperCase()} for app ${app_id}`);
   const { listing } = pickScope(app_id, { store, country: kw.country });
   const top = q.latestRanking(kw.id, listing.id);
-  return text({ term: kw.term, store: listing.store, country: kw.country, history: q.rankHistory(kw.id, listing.id, days ?? 90), current_top_10: JSON.parse(top?.top_apps || '[]') });
+  return text({ term: kw.term, store: listing.store, country: kw.country, history: q.rankHistory(kw.id, listing.id, days ?? 30).map((h) => [h.checked_at.slice(0, 10), h.rank]),
+    current_top_10: JSON.parse(top?.top_apps || '[]').map((a) => ({ name: a.name, ratings: a.ratingCount, rating: a.rating })) });
 });
 
 server.registerTool('search_store', {
   description: 'Live search of the App Store or Google Play for a term in a country, returning results in rank order.',
   inputSchema: { store, term: z.string(), country: country.optional(), limit: z.number().int().optional() },
-}, async ({ store, term, country, limit }) => text((await tracker.storeApi(store).search(term, tracker.normCountry(country || 'us'))).slice(0, limit ?? 25)));
+}, async ({ store, term, country, limit }) => text((await tracker.storeApi(store).search(term, tracker.normCountry(country || 'us')))
+  .slice(0, limit ?? 25).map(({ icon, ...a }, i) => ({ rank: i + 1, ...a }))));
 
 server.registerTool('add_keywords', {
   description: "Track keywords for an app in the given countries (default: all of the app's countries) and check their rank on every platform.",

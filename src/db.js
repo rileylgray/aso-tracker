@@ -138,6 +138,9 @@ CREATE TABLE IF NOT EXISTS ai_runs (
   input      TEXT,
   output     TEXT,
   provider   TEXT,
+  input_hash TEXT,          -- reuse an answer when the exact same input is asked again
+  input_tokens  INTEGER,
+  output_tokens INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -146,6 +149,14 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT
 );
 `);
+
+// Additive migrations for databases created by earlier versions.
+function addColumns(table, cols) {
+  const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  for (const [name, type] of Object.entries(cols)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+}
+addColumns('ai_runs', { input_hash: 'TEXT', input_tokens: 'INTEGER', output_tokens: 'INTEGER' });
+db.exec('CREATE INDEX IF NOT EXISTS idx_ai_hash ON ai_runs(app_id, input_hash, created_at)');
 
 const stmt = (sql) => db.prepare(sql);
 
@@ -261,10 +272,17 @@ export const q = {
     GROUP BY rating ORDER BY rating DESC`).all({ listing: listingId, country }),
 
   // ---- ai --------------------------------------------------------------------------
-  insertAiRun: (appId, { store, country }, kind, input, output, provider) => stmt(`
-    INSERT INTO ai_runs (app_id, store, country, kind, input, output, provider) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(appId, store ?? null, country ?? null, kind, input ?? null, output, provider),
+  insertAiRun: (appId, { store, country }, kind, input, output, provider, { hash, input: inTok, output: outTok } = {}) => Number(stmt(`
+    INSERT INTO ai_runs (app_id, store, country, kind, input, output, provider, input_hash, input_tokens, output_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(appId, store ?? null, country ?? null, kind, input ?? null, output, provider, hash ?? null, inTok ?? null, outTok ?? null).lastInsertRowid),
+  getAiRun: (id) => stmt('SELECT * FROM ai_runs WHERE id = ?').get(id),
+  cachedAiRun: (appId, hash, hours) => stmt(`
+    SELECT * FROM ai_runs WHERE app_id = ? AND input_hash = ? AND created_at >= datetime('now', ?)
+    ORDER BY created_at DESC, id DESC LIMIT 1`).get(appId, hash, `-${hours} hours`),
   aiRuns: (appId, limit = 30) => stmt('SELECT * FROM ai_runs WHERE app_id = ? ORDER BY created_at DESC, id DESC LIMIT ?').all(appId, limit),
+  aiUsage: (days = 30) => stmt(`
+    SELECT COUNT(*) AS runs, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens
+    FROM ai_runs WHERE created_at >= datetime('now', ?)`).get(`-${days} days`),
 
   // ---- meta --------------------------------------------------------------------------
   getMeta: (key) => stmt('SELECT value FROM meta WHERE key = ?').get(key)?.value,

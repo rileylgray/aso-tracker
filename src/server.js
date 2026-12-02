@@ -47,7 +47,7 @@ const scope = (appId, src) => {
   }
 };
 
-app.get('/api/status', h(() => ({ refresh: tracker.refreshStatus(), ai: ai.aiStatus(), refresh_hours: REFRESH_HOURS })));
+app.get('/api/status', h(() => ({ refresh: tracker.refreshStatus(), ai: { ...ai.aiStatus(), usage_30d: q.aiUsage(30) }, refresh_hours: REFRESH_HOURS })));
 app.get('/api/overview', h(() => tracker.overview()));
 
 // ---- apps, platforms, countries ---------------------------------------------------
@@ -146,9 +146,9 @@ app.post('/api/apps/:id/ai/:task', h(async (req) => {
   const a = mustApp(req.params.id);
   const task = req.params.task;
   if (!['keywords', 'metadata', 'reviews', 'ask'].includes(task)) throw fail('Unknown AI task');
-  const { store, country, question } = req.body || {};
-  const result = await ai.tasks[task](a.id, { store, country }, question);
-  return { result, provider: ai.provider() };
+  const { store, country, question, force } = req.body || {};
+  const out = await ai.tasks[task](a.id, { store, country }, { question, force: !!force });
+  return { ...out, provider: ai.provider() };
 }));
 
 // Refresh everything

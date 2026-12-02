@@ -7,6 +7,7 @@ Local App Store Optimization tracker. Node 22.13+ ESM, Express 5, `node:sqlite`,
 - `npm start`: dashboard on http://127.0.0.1:4321 (auto-refresh every 24h)
 - `npm run refresh` / `npm run report`: CLI refresh and terminal summary
 - `npm run mcp`: MCP server over stdio (registered in `.mcp.json`)
+- `npm test`: offline tests (node:test), also run in CI on every PR
 
 ## Data model
 
@@ -35,4 +36,8 @@ data. Use `search_store` for live checks; use `add_keywords`, `add_country` etc.
 ## Rules
 
 - This repo is public. Never commit keys, `.env`, or anything in `data/`.
+- Keep Claude token usage low: tasks in `src/ai.js` send only the context they need via `contextText` (compact
+  tables, trimmed text, review budgets), set per-task effort, and reuse cached answers. Don't send JSON dumps or
+  raise budgets without a reason. MCP tool results are compact JSON for the same reason.
+- Contributions arrive as PRs to protected `main` (CI + maintainer approval). See CONTRIBUTING.md.
 - Keep it zero-config: no new services, no native modules, nothing that needs an account to start.
