@@ -4,70 +4,100 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { q } from './db.js';
+import { q, appDetail } from './db.js';
 import * as tracker from './tracker.js';
-import { buildContext } from './ai.js';
+import { buildContext, pickScope } from './ai.js';
 
-const server = new McpServer({ name: 'aso-tracker', version: '1.0.0' });
+const server = new McpServer({ name: 'aso-tracker', version: '2.0.0' });
 const text = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2) }] });
 const appId = z.number().int().describe('App id from list_apps');
+const store = z.enum(['ios', 'android']).describe('ios = App Store, android = Google Play');
+const country = z.string().describe('2-letter country code, e.g. us, gb, de');
+const summary = (id) => {
+  const a = appDetail(id);
+  return {
+    id: a.id, name: a.name, countries: a.markets,
+    platforms: a.listings.map((l) => ({ store: l.store, store_id: l.store_id, rating: l.snapshots[a.markets[0]]?.rating ?? null })),
+    keywords_by_country: a.keywords_by_country, competitors: a.competitor_count,
+  };
+};
 
 server.registerTool('list_apps', {
-  description: 'List my tracked apps (id, store, country, name, rating, keyword and competitor counts).',
+  description: 'List my tracked apps with their platforms (ios/android), countries, keyword counts per country and competitor count.',
   inputSchema: {},
-}, async () => text(q.listApps().map(({ id, store, store_id, country, name, rating, rating_count, version, keyword_count, competitor_count }) =>
-  ({ id, store, store_id, country, name, rating, rating_count, version, keyword_count, competitor_count }))));
+}, async () => text(q.apps().map((a) => summary(a.id))));
+
+server.registerTool('overview', {
+  description: 'One row per app × platform × country: keywords tracked, how many rank top 10 / top 50, and 7-day risers and fallers.',
+  inputSchema: {},
+}, async () => text(tracker.overview()));
 
 server.registerTool('get_app_overview', {
-  description: 'Full ASO picture for one app: current metadata, tracked keywords with rank/popularity/difficulty, competitors and recent reviews.',
-  inputSchema: { app_id: appId, review_limit: z.number().int().optional().describe('Recent reviews to include (default 40)') },
-}, async ({ app_id, review_limit }) => text(buildContext(app_id, { reviews: review_limit ?? 40 })));
+  description: 'Full ASO picture for one app on one platform in one country: metadata, tracked keywords with rank/popularity/difficulty, competitors, recent reviews. Defaults to the first platform and country.',
+  inputSchema: { app_id: appId, store: store.optional(), country: country.optional(), review_limit: z.number().int().optional() },
+}, async ({ app_id, store, country, review_limit }) => text(buildContext(app_id, { store, country: country?.toLowerCase() }, { reviews: review_limit ?? 40 })));
 
 server.registerTool('keyword_rank_history', {
-  description: 'Rank history for one tracked keyword of an app (rank null = not found in results checked).',
-  inputSchema: { app_id: appId, term: z.string(), days: z.number().int().optional() },
-}, async ({ app_id, term, days }) => {
-  const kw = q.keywords(app_id).find((k) => k.term === term.toLowerCase().trim());
-  if (!kw) return text(`"${term}" is not tracked for app ${app_id}`);
-  const top = q.latestRanking(kw.id);
-  return text({ term: kw.term, history: q.rankHistory(kw.id, days ?? 90), current_top_10: JSON.parse(top?.top_apps || '[]') });
+  description: 'Rank history and current top 10 for one tracked keyword (rank null = not in the results checked).',
+  inputSchema: { app_id: appId, term: z.string(), country, store: store.optional(), days: z.number().int().optional() },
+}, async ({ app_id, term, country, store, days }) => {
+  const kw = q.findKeyword(app_id, country.toLowerCase(), term.toLowerCase().trim());
+  if (!kw) return text(`"${term}" is not tracked in ${country.toUpperCase()} for app ${app_id}`);
+  const { listing } = pickScope(app_id, { store, country: kw.country });
+  const top = q.latestRanking(kw.id, listing.id);
+  return text({ term: kw.term, store: listing.store, country: kw.country, history: q.rankHistory(kw.id, listing.id, days ?? 90), current_top_10: JSON.parse(top?.top_apps || '[]') });
 });
 
 server.registerTool('search_store', {
-  description: 'Live search of the App Store (ios) or Google Play (android) for a term, returning results in rank order.',
-  inputSchema: { store: z.enum(['ios', 'android']), term: z.string(), country: z.string().optional(), limit: z.number().int().optional() },
-}, async ({ store, term, country, limit }) => text((await tracker.storeApi(store).search(term, (country || 'us').toLowerCase())).slice(0, limit ?? 25)));
+  description: 'Live search of the App Store or Google Play for a term in a country, returning results in rank order.',
+  inputSchema: { store, term: z.string(), country: country.optional(), limit: z.number().int().optional() },
+}, async ({ store, term, country, limit }) => text((await tracker.storeApi(store).search(term, tracker.normCountry(country || 'us'))).slice(0, limit ?? 25)));
 
 server.registerTool('add_keywords', {
-  description: 'Start tracking keywords for an app and check their current rank.',
-  inputSchema: { app_id: appId, terms: z.array(z.string()) },
-}, async ({ app_id, terms }) => {
-  const ids = await tracker.addKeywords(app_id, terms);
-  return text({ added: ids.length, keywords: q.keywords(app_id).filter((k) => ids.includes(k.id)).map(({ term, rank, difficulty }) => ({ term, rank, difficulty })) });
-});
+  description: "Track keywords for an app in the given countries (default: all of the app's countries) and check their rank on every platform.",
+  inputSchema: { app_id: appId, terms: z.array(z.string()), countries: z.array(z.string()).optional() },
+}, async ({ app_id, terms, countries }) => text({ added: (await tracker.addKeywords(app_id, terms, countries)).length }));
 
 server.registerTool('remove_keyword', {
-  description: 'Stop tracking a keyword for an app (deletes its history).',
-  inputSchema: { app_id: appId, term: z.string() },
-}, async ({ app_id, term }) => {
-  const kw = q.keywords(app_id).find((k) => k.term === term.toLowerCase().trim());
+  description: 'Stop tracking a keyword in one country (deletes its history).',
+  inputSchema: { app_id: appId, term: z.string(), country },
+}, async ({ app_id, term, country }) => {
+  const kw = q.findKeyword(app_id, country.toLowerCase(), term.toLowerCase().trim());
   if (!kw) return text('Not tracked');
   q.deleteKeyword(kw.id);
-  return text(`Removed "${kw.term}"`);
+  return text(`Removed "${kw.term}" (${kw.country.toUpperCase()})`);
 });
 
 server.registerTool('add_app', {
-  description: 'Track a new app (or a competitor of an existing app) from an App Store/Play URL, iOS id or Android package name.',
-  inputSchema: { input: z.string(), country: z.string().optional(), competitor_of: z.number().int().optional() },
-}, async ({ input, country, competitor_of }) => text(await tracker.addApp({ input, country, competitorOf: competitor_of ?? null })));
+  description: 'Track a new app from its App Store and/or Google Play links (or iOS id / Android package), in one or more countries.',
+  inputSchema: { links: z.array(z.string()).describe('One per platform'), countries: z.array(z.string()).optional(), name: z.string().optional() },
+}, async ({ links, countries, name }) => text(summary((await tracker.createApp({ inputs: links, countries: countries ?? ['us'], name })).id)));
+
+server.registerTool('add_platform', {
+  description: "Add an app's listing on the other store (App Store or Google Play link).",
+  inputSchema: { app_id: appId, link: z.string() },
+}, async ({ app_id, link }) => text(summary((await tracker.addListing(app_id, link)).id)));
+
+server.registerTool('add_country', {
+  description: 'Start tracking an app in another country, optionally copying the keywords tracked in an existing country.',
+  inputSchema: { app_id: appId, country, copy_keywords_from: z.string().optional() },
+}, async ({ app_id, country, copy_keywords_from }) => text(summary((await tracker.addMarket(app_id, country, { copyKeywordsFrom: copy_keywords_from })).id)));
+
+server.registerTool('add_competitor', {
+  description: "Track a competitor app (App Store or Google Play link / id). It's compared on that platform in all of the app's countries.",
+  inputSchema: { app_id: appId, link: z.string(), store: store.optional() },
+}, async ({ app_id, link, store }) => text(await tracker.addCompetitor(app_id, { input: link, store })));
 
 server.registerTool('keyword_ideas', {
-  description: 'Untracked keyword ideas from store autocomplete and competitor titles/subtitles.',
-  inputSchema: { app_id: appId },
-}, async ({ app_id }) => text(await tracker.keywordIdeas(app_id)));
+  description: 'Untracked keyword ideas from store autocomplete and competitor titles/subtitles, for one platform and country.',
+  inputSchema: { app_id: appId, store: store.optional(), country: country.optional() },
+}, async ({ app_id, store, country }) => {
+  const s = pickScope(app_id, { store, country: country?.toLowerCase() });
+  return text(await tracker.keywordIdeas(app_id, s.store, s.country));
+});
 
 server.registerTool('refresh', {
-  description: 'Re-fetch metadata, keyword ranks and reviews now (one app, or all if app_id omitted). Can take a few minutes.',
+  description: 'Re-fetch metadata, keyword ranks and reviews now (one app, or all if app_id omitted). Can take several minutes.',
   inputSchema: { app_id: appId.optional() },
 }, async ({ app_id }) => text(await tracker.refreshAll({ onlyAppId: app_id })));
 

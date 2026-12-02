@@ -13,15 +13,19 @@ async function throttle(host) {
   if (next > now) await sleep(next - now);
 }
 
-export async function get(url, { headers = {}, as = 'json', retries = 2 } = {}) {
+export async function get(url, { headers = {}, as = 'json', retries = 3 } = {}) {
   const host = new URL(url).host;
   for (let attempt = 0; ; attempt++) {
     await throttle(host);
     const res = await fetch(url, {
       headers: { 'User-Agent': 'aso-tracker/1.0', ...headers },
     });
-    if ((res.status === 429 || res.status >= 500) && attempt < retries) {
-      await sleep(5000 * (attempt + 1));
+    // Apple's iTunes API answers 403 (not 429) when it rate-limits you.
+    const limited = res.status === 429 || res.status >= 500 || (res.status === 403 && host === 'itunes.apple.com');
+    if (limited && attempt < retries) {
+      const wait = 10_000 * (attempt + 1);
+      lastHit.set(host, Date.now() + wait); // hold back other requests to this host too
+      await sleep(wait);
       continue;
     }
     if (!res.ok) throw new Error(`${res.status} ${res.statusText} from ${host}`);

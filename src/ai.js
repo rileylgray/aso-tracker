@@ -113,23 +113,36 @@ title 30 chars, short description 80 chars, and the full description (4000 chars
 Prefer keywords with a good popularity-to-difficulty ratio that are relevant to what the app actually does.
 Never invent numbers that aren't in the data. Be concise.`;
 
-export function buildContext(appId, { reviews = 40 } = {}) {
+/** Resolve which listing + country Claude should look at (defaults: first platform, first country). */
+export function pickScope(appId, { store, country } = {}) {
   const app = q.getApp(appId);
   if (!app) throw new Error('App not found');
-  const snap = q.latestSnapshot(appId) || {};
-  const kws = q.keywords(appId).map((k) => ({
+  const listings = q.listings(appId);
+  const markets = q.markets(appId);
+  const listing = listings.find((l) => l.store === store) || listings[0];
+  const c = markets.includes(country) ? country : markets[0];
+  if (!listing || !c) throw new Error('This app has no platform or country yet');
+  return { app, listing, store: listing.store, country: c, listings, markets };
+}
+
+export function buildContext(appId, scope = {}, { reviews = 40 } = {}) {
+  const { app, listing, store, country, listings, markets } = pickScope(appId, scope);
+  const snap = q.latestListingSnapshot(listing.id, country) || {};
+  const kws = q.keywords(appId, country, listing.id, store).map((k) => ({
     term: k.term, rank: k.rank, rank_7_days_ago: k.rank_7d, popularity: k.popularity, difficulty: k.difficulty,
   }));
-  const comps = q.competitors(appId).map((c) => ({
+  const comps = q.competitors(appId, store, country).map((c) => ({
     name: c.title || c.name, subtitle_or_short_description: c.subtitle, rating: c.rating, ratings: c.rating_count, installs: c.installs,
   }));
-  const revs = q.reviews(appId, reviews).map((r) => ({ rating: r.rating, title: r.title, text: r.body?.slice(0, 600), version: r.version, date: r.reviewed_at?.slice(0, 10) }));
+  const revs = q.reviews(listing.id, country, reviews).map((r) => ({ rating: r.rating, title: r.title, text: r.body?.slice(0, 600), version: r.version, date: r.reviewed_at?.slice(0, 10) }));
   return {
     app: {
-      store: app.store === 'ios' ? 'Apple App Store' : 'Google Play',
-      country: app.country.toUpperCase(),
-      title: snap.title || app.name,
-      [app.store === 'ios' ? 'subtitle' : 'short_description']: snap.subtitle,
+      name: app.name,
+      store: store === 'ios' ? 'Apple App Store' : 'Google Play',
+      country: country.toUpperCase(),
+      also_tracked: { platforms: listings.map((l) => l.store), countries: markets.map((m) => m.toUpperCase()) },
+      title: snap.title || listing.name,
+      [store === 'ios' ? 'subtitle' : 'short_description']: snap.subtitle,
       description: snap.description?.slice(0, 4000),
       category: snap.genre,
       rating: snap.rating, ratings: snap.rating_count, installs: snap.installs, version: snap.version,
@@ -163,52 +176,54 @@ const KEYWORD_SCHEMA = {
   additionalProperties: false,
 };
 
+const scopeOf = (ctx) => ({ store: ctx.app.store.includes('Apple') ? 'ios' : 'android', country: ctx.app.country.toLowerCase() });
+
 export const tasks = {
-  async keywords(appId) {
-    const ctx = buildContext(appId, { reviews: 25 });
+  async keywords(appId, scope) {
+    const ctx = buildContext(appId, scope, { reviews: 25 });
     const prompt = `${ctxBlock(ctx)}
 
 Suggest 20 NEW keywords (not already tracked) this app should track and target in ${ctx.app.country} on ${ctx.app.store}.
-Mix short head terms and long-tail phrases real users would type. Use the words people use in the reviews and
-the competitors' metadata as signals. Lowercase, 1-4 words each.`;
+Write them in the language people search in for that country. Mix short head terms and long-tail phrases real
+users would type. Use the words in reviews and competitors' metadata as signals. Lowercase, 1-4 words each.`;
     const out = await ask({ system: SYSTEM, prompt, schema: KEYWORD_SCHEMA });
-    q.insertAiRun(appId, 'keywords', null, JSON.stringify(out), provider());
+    q.insertAiRun(appId, scopeOf(ctx), 'keywords', null, JSON.stringify(out), provider());
     return out;
   },
 
-  async metadata(appId) {
-    const ctx = buildContext(appId, { reviews: 25 });
+  async metadata(appId, scope) {
+    const ctx = buildContext(appId, scope, { reviews: 25 });
     const ios = ctx.app.store.includes('Apple');
     const prompt = `${ctxBlock(ctx)}
 
-Rewrite this app's store metadata to rank better for the keywords that matter most.
+Rewrite this app's ${ctx.app.store} metadata for ${ctx.app.country} to rank better for the keywords that matter most.
 Give ${ios ? '3 options for title (≤30 chars) + subtitle (≤30 chars), and one 100-char keyword field' : '3 options for title (≤30 chars) + short description (≤80 chars), and a list of phrases to work into the full description'}.
 Show the character count next to each line. Then briefly explain which tracked keywords each option targets and why,
 and list any tracked keywords that are a waste of space. Use Markdown.`;
     const out = await ask({ system: SYSTEM, prompt });
-    q.insertAiRun(appId, 'metadata', null, out, provider());
+    q.insertAiRun(appId, scopeOf(ctx), 'metadata', null, out, provider());
     return out;
   },
 
-  async reviews(appId) {
-    const ctx = buildContext(appId, { reviews: 150 });
-    if (!ctx.recent_reviews.length) throw new Error('No reviews stored yet for this app. Run a refresh first.');
+  async reviews(appId, scope) {
+    const ctx = buildContext(appId, scope, { reviews: 150 });
+    if (!ctx.recent_reviews.length) throw new Error(`No ${ctx.app.store} reviews stored yet for ${ctx.app.country}. Run a refresh first, or pick another country/platform.`);
     const prompt = `${ctxBlock(ctx)}
 
 Analyse the recent reviews. Use Markdown with these sections: Overall sentiment (one line), Top complaints
 (ranked, with how many reviews mention each and one short quote), What people love, Feature requests,
 Keyword ideas from the words reviewers use, and 3 concrete next actions.`;
     const out = await ask({ system: SYSTEM, prompt });
-    q.insertAiRun(appId, 'reviews', null, out, provider());
+    q.insertAiRun(appId, scopeOf(ctx), 'reviews', null, out, provider());
     return out;
   },
 
-  async ask(appId, question) {
+  async ask(appId, scope, question) {
     if (!question?.trim()) throw new Error('Ask a question');
-    const ctx = buildContext(appId);
+    const ctx = buildContext(appId, scope);
     const prompt = `${ctxBlock(ctx)}\n\nQuestion: ${question}\n\nAnswer in Markdown.`;
     const out = await ask({ system: SYSTEM, prompt });
-    q.insertAiRun(appId, 'ask', question, out, provider());
+    q.insertAiRun(appId, scopeOf(ctx), 'ask', question, out, provider());
     return out;
   },
 };

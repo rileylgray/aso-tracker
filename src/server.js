@@ -1,14 +1,14 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { q } from './db.js';
+import { q, appDetail } from './db.js';
 import * as tracker from './tracker.js';
 import * as ai from './ai.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 4321);
 const HOST = process.env.HOST || '127.0.0.1'; // local only by default
-const REFRESH_HOURS = Number(process.env.ASO_REFRESH_HOURS || 24);
+const REFRESH_HOURS = Number(process.env.ASO_REFRESH_HOURS ?? 24);
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -26,78 +26,128 @@ const h = (fn) => async (req, res) => {
     res.status(e.status || 400).json({ error: e.message });
   }
 };
+const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
 const num = (v) => {
   const n = Number(v);
-  if (!Number.isInteger(n)) throw Object.assign(new Error('Bad id'), { status: 400 });
+  if (!Number.isInteger(n)) throw fail('Bad id');
   return n;
 };
 const mustApp = (id) => {
   const a = q.getApp(num(id));
-  if (!a) throw Object.assign(new Error('App not found'), { status: 404 });
+  if (!a) throw fail('App not found', 404);
   return a;
+};
+/** Which platform listing + country a request is about (defaults: first of each). */
+const scope = (appId, src) => {
+  try {
+    const s = ai.pickScope(appId, { store: src.store, country: src.country });
+    return { listing: s.listing, store: s.store, country: s.country };
+  } catch (e) {
+    throw fail(e.message);
+  }
 };
 
 app.get('/api/status', h(() => ({ refresh: tracker.refreshStatus(), ai: ai.aiStatus(), refresh_hours: REFRESH_HOURS })));
+app.get('/api/overview', h(() => tracker.overview()));
 
-// Apps
-app.get('/api/apps', h(() => q.listApps()));
-app.post('/api/apps', h((req) => tracker.addApp(req.body)));
-app.get('/api/apps/:id', h((req) => {
+// ---- apps, platforms, countries ---------------------------------------------------
+app.get('/api/apps', h(() => q.apps().map((a) => appDetail(a.id))));
+app.post('/api/apps', h((req) => tracker.createApp(req.body || {})));
+app.get('/api/apps/:id', h((req) => appDetail(mustApp(req.params.id).id)));
+app.patch('/api/apps/:id', h((req) => {
   const a = mustApp(req.params.id);
-  return { ...a, snapshot: q.latestSnapshot(a.id) };
+  q.updateApp(a.id, { name: req.body?.name?.trim() || null });
+  return appDetail(a.id);
 }));
 app.delete('/api/apps/:id', h((req) => { q.deleteApp(mustApp(req.params.id).id); }));
-app.get('/api/apps/:id/history', h((req) => q.snapshots(mustApp(req.params.id).id)));
-app.post('/api/apps/:id/refresh', h(async (req) => {
-  const a = mustApp(req.params.id);
-  tracker.refreshAll({ onlyAppId: a.id }); // runs in background
+app.post('/api/apps/:id/listings', h((req) => tracker.addListing(mustApp(req.params.id).id, req.body?.input)));
+app.delete('/api/apps/:id/listings/:store', h((req) => tracker.removeListing(mustApp(req.params.id).id, req.params.store)));
+app.post('/api/apps/:id/markets', h((req) => tracker.addMarket(mustApp(req.params.id).id, req.body?.country, { copyKeywordsFrom: req.body?.copy_from || null })));
+app.delete('/api/apps/:id/markets/:country', h((req) => tracker.removeMarket(mustApp(req.params.id).id, req.params.country)));
+app.post('/api/apps/:id/refresh', h((req) => {
+  tracker.refreshAll({ onlyAppId: mustApp(req.params.id).id }); // runs in background
   return tracker.refreshStatus();
 }));
 
-// Competitors
-app.get('/api/apps/:id/competitors', h((req) => q.competitors(mustApp(req.params.id).id)));
-app.post('/api/apps/:id/competitors', h((req) => tracker.addApp({ ...req.body, competitorOf: mustApp(req.params.id).id })));
+// Listing + competitor snapshots for one platform/country (history tab).
+app.get('/api/apps/:id/history', h((req) => {
+  const a = mustApp(req.params.id);
+  const s = scope(a.id, req.query);
+  return {
+    mine: q.listingSnapshots(s.listing.id, s.country),
+    competitors: q.competitors(a.id, s.store, s.country).map((c) => ({ id: c.id, name: c.title || c.name, snapshots: q.competitorSnapshots(c.id, s.country) })),
+  };
+}));
+
+// ---- competitors ---------------------------------------------------------------------
+app.get('/api/apps/:id/competitors', h((req) => {
+  const a = mustApp(req.params.id);
+  const s = scope(a.id, req.query);
+  return q.competitors(a.id, req.query.all ? null : s.store, s.country);
+}));
+app.post('/api/apps/:id/competitors', h((req) => tracker.addCompetitor(mustApp(req.params.id).id, req.body || {})));
+app.delete('/api/competitors/:id', h((req) => { q.deleteCompetitor(num(req.params.id)); }));
 
 // Store search (to find apps / competitors by name)
 app.get('/api/search', h(async (req) => {
   const { store = 'ios', term, country = 'us' } = req.query;
-  if (!term) throw new Error('term required');
-  return (await tracker.storeApi(store).search(String(term), String(country).toLowerCase(), 25)).slice(0, 25);
+  if (!term) throw fail('term required');
+  return (await tracker.storeApi(store).search(String(term), tracker.normCountry(country), 25)).slice(0, 25);
 }));
 
-// Keywords
-app.get('/api/apps/:id/keywords', h((req) => q.keywords(mustApp(req.params.id).id).map((k) => ({
-  ...k, competitor_ranks: k.competitor_ranks ? JSON.parse(k.competitor_ranks) : {},
-}))));
+// ---- keywords -----------------------------------------------------------------------------
+app.get('/api/apps/:id/keywords', h((req) => {
+  const a = mustApp(req.params.id);
+  const s = scope(a.id, req.query);
+  return q.keywords(a.id, s.country, s.listing.id, s.store);
+}));
 app.post('/api/apps/:id/keywords', h(async (req) => {
   const a = mustApp(req.params.id);
-  const terms = Array.isArray(req.body.terms) ? req.body.terms : String(req.body.terms || '').split(/[\n,]/);
-  const ids = await tracker.addKeywords(a.id, terms);
+  const ids = await tracker.addKeywords(a.id, req.body?.terms, req.body?.countries);
   return { added: ids.length };
 }));
 app.delete('/api/keywords/:id', h((req) => { q.deleteKeyword(num(req.params.id)); }));
 app.post('/api/keywords/:id/check', h((req) => tracker.checkKeyword(num(req.params.id))));
-app.post('/api/keywords/:id/popularity', h(async (req) => ({ popularity: await tracker.estimatePopularity(num(req.params.id)) })));
-app.get('/api/keywords/:id/history', h((req) => q.rankHistory(num(req.params.id), Number(req.query.days || 90))));
+app.post('/api/keywords/:id/popularity', h(async (req) => ({ popularity: await tracker.estimatePopularity(num(req.params.id), req.body?.store || 'ios') })));
+const kwListing = (req) => {
+  const kw = q.getKeyword(num(req.params.id));
+  if (!kw) throw fail('Keyword not found', 404);
+  return { kw, listing: scope(kw.app_id, { store: req.query.store, country: kw.country }).listing };
+};
+app.get('/api/keywords/:id/history', h((req) => {
+  const { kw, listing } = kwListing(req);
+  return q.rankHistory(kw.id, listing.id, Number(req.query.days || 90));
+}));
 app.get('/api/keywords/:id/top', h((req) => {
-  const r = q.latestRanking(num(req.params.id));
+  const { kw, listing } = kwListing(req);
+  const r = q.latestRanking(kw.id, listing.id);
   return r ? { checked_at: r.checked_at, top_apps: JSON.parse(r.top_apps || '[]') } : { top_apps: [] };
 }));
-app.get('/api/apps/:id/keyword-ideas', h((req) => tracker.keywordIdeas(mustApp(req.params.id).id)));
-
-// Reviews
-app.get('/api/apps/:id/reviews', h((req) => {
+app.get('/api/apps/:id/keyword-ideas', h((req) => {
   const a = mustApp(req.params.id);
-  return { stats: q.reviewStats(a.id), reviews: q.reviews(a.id, Number(req.query.limit || 100), Number(req.query.max_rating || 5)) };
+  const s = scope(a.id, req.query);
+  return tracker.keywordIdeas(a.id, s.store, s.country);
 }));
 
-// Claude
+// ---- reviews ---------------------------------------------------------------------------------
+app.get('/api/apps/:id/reviews', h((req) => {
+  const a = mustApp(req.params.id);
+  const s = scope(a.id, req.query);
+  const country = req.query.country === 'all' ? null : s.country;
+  return {
+    stats: q.reviewStats(s.listing.id, country),
+    reviews: q.reviews(s.listing.id, country, Number(req.query.limit || 100), Number(req.query.max_rating || 5)),
+  };
+}));
+
+// ---- Claude ------------------------------------------------------------------------------------
 app.get('/api/apps/:id/ai', h((req) => q.aiRuns(mustApp(req.params.id).id)));
 app.post('/api/apps/:id/ai/:task', h(async (req) => {
   const a = mustApp(req.params.id);
   const task = req.params.task;
-  if (!['keywords', 'metadata', 'reviews', 'ask'].includes(task)) throw new Error('Unknown AI task');
-  const result = await ai.tasks[task](a.id, req.body?.question);
+  if (!['keywords', 'metadata', 'reviews', 'ask'].includes(task)) throw fail('Unknown AI task');
+  const { store, country, question } = req.body || {};
+  const result = await ai.tasks[task](a.id, { store, country }, question);
   return { result, provider: ai.provider() };
 }));
 
@@ -108,12 +158,12 @@ app.listen(PORT, HOST, () => {
   const a = ai.aiStatus();
   console.log(`\n  ASO Tracker running at http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
   console.log(`  Claude: ${a.provider === 'none' ? 'not connected (see README)' : `${a.provider} · ${a.model}`}`);
-  console.log(`  Auto-refresh: every ${REFRESH_HOURS}h while running\n`);
+  console.log(`  Auto-refresh: ${REFRESH_HOURS > 0 ? `every ${REFRESH_HOURS}h while running` : 'off'}\n`);
 });
 
 // Daily auto-refresh while the server is running (and catch-up on start).
 if (REFRESH_HOURS > 0) {
-  const tick = () => { if (tracker.refreshDue(REFRESH_HOURS) && q.listApps().length) tracker.refreshAll(); };
+  const tick = () => { if (tracker.refreshDue(REFRESH_HOURS) && q.apps().length) tracker.refreshAll(); };
   setTimeout(tick, 10_000);
   setInterval(tick, 30 * 60e3).unref();
 }

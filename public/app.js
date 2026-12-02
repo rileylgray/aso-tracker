@@ -1,4 +1,6 @@
 // ASO Tracker front-end: vanilla JS, hash routing, no build step.
+// Routes: #/                         overview of every app × platform × country
+//         #/app/:id/:tab/:store/:cc  one app, on one platform, in one country
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => (n == null ? '–' : Number(n).toLocaleString());
@@ -11,8 +13,21 @@ const ago = (iso) => {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 };
-const md = (text) => window.marked.parse(esc(text || '').replace(/&gt;/g, '>')); // keep blockquotes, block raw HTML
-const COUNTRIES = ['us', 'gb', 'ca', 'au', 'nz', 'ie', 'de', 'fr', 'es', 'it', 'nl', 'se', 'no', 'dk', 'br', 'mx', 'in', 'jp', 'kr', 'sg', 'za', 'ph'];
+const md = (text) => window.marked.parse(esc(text || '').replace(/&gt;/g, '>')); // markdown, but no raw HTML
+const STORE = { ios: 'App Store', android: 'Google Play' };
+const COUNTRIES = {
+  us: 'United States', gb: 'United Kingdom', ca: 'Canada', au: 'Australia', nz: 'New Zealand', ie: 'Ireland',
+  de: 'Germany', fr: 'France', es: 'Spain', it: 'Italy', nl: 'Netherlands', se: 'Sweden', no: 'Norway', dk: 'Denmark',
+  fi: 'Finland', pl: 'Poland', pt: 'Portugal', ch: 'Switzerland', at: 'Austria', be: 'Belgium', br: 'Brazil',
+  mx: 'Mexico', ar: 'Argentina', in: 'India', jp: 'Japan', kr: 'South Korea', sg: 'Singapore', ph: 'Philippines',
+  my: 'Malaysia', id: 'Indonesia', th: 'Thailand', za: 'South Africa', ae: 'UAE', sa: 'Saudi Arabia', tr: 'Turkey',
+};
+const flag = (cc) => cc.toUpperCase().replace(/./g, (ch) => String.fromCodePoint(127397 + ch.charCodeAt(0)));
+const ccLabel = (cc) => `${flag(cc)} ${cc.toUpperCase()}`;
+const local = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } },
+};
 
 async function api(path, opts = {}) {
   const res = await fetch(`/api${path}`, {
@@ -32,29 +47,30 @@ function toast(msg, error = false) {
   t.className = `toast${error ? ' error' : ''}`;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, error ? 6000 : 3000);
+  toastTimer = setTimeout(() => { t.hidden = true; }, error ? 7000 : 3000);
 }
 
 async function busy(btn, fn) {
   const label = btn?.innerHTML;
   if (btn) { btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${label}`; }
-  try { return await fn(); } catch (e) { toast(e.message, true); } finally { if (btn) { btn.disabled = false; btn.innerHTML = label; } }
+  try { return await fn(); } catch (e) { toast(e.message, true); } finally { if (btn?.isConnected) { btn.disabled = false; btn.innerHTML = label; } }
 }
 
-const storeBadge = (s) => `<span class="badge ${s}">${s === 'ios' ? 'App Store' : 'Google Play'}</span>`;
-const iconImg = (src, cls = '') => src ? `<img class="icon ${cls}" src="${esc(src)}" alt="" loading="lazy">` : `<div class="icon ${cls}"></div>`;
+const storeBadge = (s) => `<span class="badge ${s}">${STORE[s]}</span>`;
+const iconImg = (src, cls = '') => (src ? `<img class="icon ${cls}" src="${esc(src)}" alt="" loading="lazy">` : `<div class="icon ${cls}"></div>`);
 const stars = (r) => (r ? '★'.repeat(Math.round(r)) + '☆'.repeat(5 - Math.round(r)) : '');
-const rankCell = (r, depth) => r == null ? `<span class="muted" title="Not in the top ${depth || ''} results">–</span>` : `<span class="rank ${r <= 10 ? 'top10' : ''}">${r}</span>`;
+const rankCell = (r, depth) => (r == null ? `<span class="muted" title="Not in the top ${depth || ''} results">–</span>` : `<span class="rank ${r <= 10 ? 'top10' : ''}">${r}</span>`);
 function deltaCell(now, before) {
   if (before === undefined) return '';
-  if (now == null && before == null) return '';
+  if (now == null && before == null) return '<span class="delta muted">=</span>';
   if (before == null) return '<span class="delta up">new</span>';
   if (now == null) return '<span class="delta down">out</span>';
   const d = before - now;
   if (!d) return '<span class="delta muted">=</span>';
   return `<span class="delta ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'}${Math.abs(d)}</span>`;
 }
-const meter = (v, cls = '') => v == null ? '<span class="muted small">–</span>' : `<div class="meter ${cls}"><div class="track"><div class="fill" style="width:${v}%"></div></div><span>${v}</span></div>`;
+const meter = (v, cls = '') => (v == null ? '<span class="muted small">–</span>' : `<div class="meter ${cls}"><div class="track"><div class="fill" style="width:${v}%"></div></div><span>${v}</span></div>`);
+const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 // ---- state + status bar -------------------------------------------------------
 
@@ -69,18 +85,22 @@ async function loadStatus() {
       <span title="${esc(ai.help || '')}"><span class="dot ${ai.provider === 'none' ? '' : 'on'}"></span>Claude: ${ai.provider === 'none' ? 'not connected' : ai.provider === 'api' ? 'API' : 'Claude Code'}</span>`;
     $('#refreshAll').disabled = refresh.running;
     return state.status;
-  } catch { /* server restarting */ }
+  } catch { return null; /* server restarting */ }
 }
 
 async function loadApps() {
   state.apps = await api('/apps');
-  const cur = currentRoute().id;
   $('#appList').innerHTML = state.apps.map((a) => `
-    <li><a href="#/app/${a.id}" class="${a.id === cur ? 'active' : ''}">
+    <li><a href="#/app/${a.id}" data-app="${a.id}">
       ${iconImg(a.icon)}
       <div class="meta"><div class="name">${esc(a.name)}</div>
-      <div class="small muted">${a.store === 'ios' ? 'iOS' : 'Android'} · ${a.country.toUpperCase()} · ${a.keyword_count} kw</div></div>
+      <div class="small muted">${a.listings.map((l) => (l.store === 'ios' ? 'iOS' : 'Android')).join(' + ')} · ${a.markets.map((c) => c.toUpperCase()).join(' ')}</div></div>
     </a></li>`).join('') || '<li class="muted small" style="padding:8px">No apps yet</li>';
+  markActiveApp();
+}
+function markActiveApp() {
+  const r = currentRoute();
+  document.querySelectorAll('#appList a').forEach((a) => a.classList.toggle('active', Number(a.dataset.app) === r.id));
 }
 
 // Poll while a refresh is running, then reload the view.
@@ -95,9 +115,10 @@ async function pollRefresh() {
 // ---- routing ------------------------------------------------------------------
 
 function currentRoute() {
-  const [, kind, id, tab] = location.hash.split('/');
-  return { kind: kind || '', id: id ? Number(id) : null, tab: tab || 'keywords' };
+  const [, kind, id, tab, st, cc] = location.hash.split('/');
+  return { kind: kind || '', id: id ? Number(id) : null, tab: tab || 'keywords', store: st || null, country: cc || null };
 }
+const appUrl = (id, tab, st, cc) => `#/app/${id}/${tab}/${st}/${cc}`;
 
 function destroyCharts() {
   state.charts.forEach((c) => c.destroy());
@@ -106,11 +127,11 @@ function destroyCharts() {
 
 async function render() {
   destroyCharts();
+  markActiveApp();
   const r = currentRoute();
-  document.querySelectorAll('#appList a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === `#/app/${r.id}`));
   const main = $('#main');
   try {
-    if (r.kind === 'app' && r.id) await renderApp(main, r.id, r.tab);
+    if (r.kind === 'app' && r.id) await renderApp(main, r);
     else await renderHome(main);
   } catch (e) {
     main.innerHTML = `<div class="empty"><h2>Something went wrong</h2><p>${esc(e.message)}</p></div>`;
@@ -123,60 +144,80 @@ async function renderHome(main) {
   if (!state.apps.length) {
     main.innerHTML = `<div class="empty">
       <h2>Track your first app</h2>
-      <p>Paste an App Store or Google Play link. Then add the keywords you care about and the tracker records where you rank every day.</p>
+      <p>Paste your App Store and/or Google Play link and pick the countries you care about. Then add keywords and the tracker records where you rank every day, on every platform, in every country.</p>
       <button class="btn primary" id="emptyAdd">+ Add an app</button></div>`;
     $('#emptyAdd').onclick = () => openAddApp();
     return;
   }
-  const rows = await Promise.all(state.apps.map(async (a) => ({ a, kws: await api(`/apps/${a.id}/keywords`) })));
+  const rows = await api('/overview');
+  // Real position changes first (biggest first), then keywords that entered / dropped out of the results.
+  const weight = (m) => (m.rank == null || m.rank_7d == null ? 0.5 : Math.abs(m.delta) + 1);
+  const movers = rows.flatMap((r) => r.movers.map((m) => ({ ...m, r }))).sort((a, b) => weight(b) - weight(a)).slice(0, 12);
   main.innerHTML = `<div class="stack">
     <h2>Overview</h2>
     <div class="card table-wrap"><table>
-      <thead><tr><th>App</th><th>Rating</th><th>Keywords</th><th>Top 10</th><th>Top 50</th><th>Up (7d)</th><th>Down (7d)</th><th>Updated</th></tr></thead>
-      <tbody>${rows.map(({ a, kws }) => {
-        const moved = (k) => (k.rank_7d_at ? (k.rank_7d ?? 999) - (k.rank ?? 999) : 0);
-        const up = kws.filter((k) => moved(k) > 0).length;
-        const down = kws.filter((k) => moved(k) < 0).length;
-        return `<tr>
-          <td><a href="#/app/${a.id}" class="row" style="color:var(--text);flex-wrap:nowrap">${iconImg(a.icon, 'sm')} <b>${esc(a.name)}</b> ${storeBadge(a.store)}</a></td>
-          <td class="num">${a.rating ? `${a.rating.toFixed(2)} <span class="muted small">(${fmt(a.rating_count)})</span>` : '–'}</td>
-          <td class="num">${kws.length}</td>
-          <td class="num">${kws.filter((k) => k.rank && k.rank <= 10).length}</td>
-          <td class="num">${kws.filter((k) => k.rank && k.rank <= 50).length}</td>
-          <td class="num delta up">${up || ''}</td>
-          <td class="num delta down">${down || ''}</td>
-          <td class="small muted">${ago(a.last_fetched)}</td></tr>`;
+      <thead><tr><th>App</th><th>Platform</th><th>Country</th><th>Rating</th><th>Keywords</th><th>Top 10</th><th>Top 50</th><th>Up (7d)</th><th>Down (7d)</th><th>Updated</th></tr></thead>
+      <tbody>${rows.map((r, i) => {
+        const first = i === 0 || rows[i - 1].app_id !== r.app_id;
+        return `<tr class="${first ? 'group-start' : ''}" data-href="${appUrl(r.app_id, 'keywords', r.store, r.country)}" style="cursor:pointer">
+          <td>${first ? `<div class="row" style="flex-wrap:nowrap">${iconImg(r.icon, 'sm')} <b>${esc(r.app_name)}</b></div>` : ''}</td>
+          <td>${storeBadge(r.store)}</td>
+          <td style="white-space:nowrap">${ccLabel(r.country)}</td>
+          <td class="num">${r.rating ? `${r.rating.toFixed(2)} <span class="muted small">(${fmt(r.rating_count)})</span>` : '–'}</td>
+          <td class="num">${r.keywords}</td>
+          <td class="num">${r.top10}</td>
+          <td class="num">${r.top50}</td>
+          <td class="num delta up">${r.up || ''}</td>
+          <td class="num delta down">${r.down || ''}</td>
+          <td class="small muted">${ago(r.last_fetched)}</td></tr>`;
       }).join('')}</tbody></table></div>
     <div class="card">
       <h3>Biggest moves this week</h3>
-      <div class="table-wrap"><table><tbody>${rows.flatMap(({ a, kws }) => kws.filter((k) => k.rank_7d_at).map((k) => ({ a, k, d: (k.rank_7d ?? 251) - (k.rank ?? 251) })))
-        .filter((x) => x.d)
-        .sort((x, y) => Math.abs(y.d) - Math.abs(x.d)).slice(0, 10)
-        .map(({ a, k }) => `<tr><td>${esc(k.term)}</td><td class="small muted">${esc(a.name)} ${storeBadge(a.store)}</td><td>${rankCell(k.rank, k.checked_depth)}</td><td>${deltaCell(k.rank, k.rank_7d)}</td></tr>`).join('')
+      <div class="table-wrap"><table><tbody>${movers.map((m) => `<tr data-href="${appUrl(m.r.app_id, 'keywords', m.r.store, m.r.country)}" style="cursor:pointer">
+        <td>${esc(m.term)}</td><td class="small muted">${esc(m.r.app_name)}</td><td>${storeBadge(m.r.store)}</td><td style="white-space:nowrap">${ccLabel(m.r.country)}</td>
+        <td>${rankCell(m.rank)}</td><td>${deltaCell(m.rank, m.rank_7d)}</td></tr>`).join('')
         || '<tr><td class="muted">Rank changes show up here after a week of daily checks.</td></tr>'}</tbody></table></div>
     </div></div>`;
+  main.querySelectorAll('tr[data-href]').forEach((tr) => { tr.onclick = () => { location.hash = tr.dataset.href; }; });
 }
 
 // ---- app page ------------------------------------------------------------------
 
-async function renderApp(main, id, tab) {
-  const app = await api(`/apps/${id}`);
-  const s = app.snapshot || {};
-  const tabs = [['keywords', 'Keywords'], ['competitors', 'Competitors'], ['reviews', 'Reviews'], ['history', 'History'], ['claude', 'Claude']];
+async function renderApp(main, r) {
+  const app = await api(`/apps/${r.id}`);
+  // Resolve platform + country: URL → last used → first available.
+  const remembered = local.get(`scope:${app.id}`) || {};
+  const stores = app.listings.map((l) => l.store);
+  const st = [r.store, remembered.store].find((s) => stores.includes(s)) || stores[0];
+  const cc = [r.country, remembered.country].find((c) => app.markets.includes(c)) || app.markets[0];
+  if (r.store !== st || r.country !== cc) history.replaceState(null, '', appUrl(app.id, r.tab, st, cc));
+  local.set(`scope:${app.id}`, { store: st, country: cc });
+  const listing = app.listings.find((l) => l.store === st);
+  const s = listing?.snapshots?.[cc] || {};
+  const ctx = { app, listing, store: st, country: cc, tab: r.tab, qs: `store=${st}&country=${cc}` };
+
+  const tabs = [['keywords', 'Keywords'], ['competitors', 'Competitors'], ['reviews', 'Reviews'], ['history', 'History'], ['claude', 'Claude'], ['settings', 'Settings']];
   main.innerHTML = `
     <div class="card">
       <div class="app-head">
-        ${iconImg(app.icon, 'lg')}
-        <div style="min-width:0">
-          <h1>${esc(s.title || app.name)}</h1>
+        ${iconImg(listing?.icon || app.icon, 'lg')}
+        <div style="min-width:0;flex:1">
+          <h1>${esc(app.name)}</h1>
           <div class="sub">${esc(s.subtitle || '')}</div>
-          <div class="row small muted" style="margin-top:6px">${storeBadge(app.store)} <span>${app.country.toUpperCase()}</span> <span>${esc(app.developer || '')}</span>
-            ${app.url ? `<a href="${esc(app.url)}" target="_blank" rel="noopener">Store page ↗</a>` : ''}</div>
+          <div class="row small muted" style="margin-top:6px">
+            <span>${esc(listing?.developer || '')}</span>
+            ${listing?.url ? `<a href="${esc(listing.url)}" target="_blank" rel="noopener">${STORE[st]} page ↗</a>` : ''}</div>
         </div>
-        <div class="spacer"></div>
-        <div class="row">
-          <button class="btn" id="refreshApp">Refresh</button>
-          <button class="btn ghost" id="deleteApp" title="Stop tracking this app">Remove</button>
+        <button class="btn" id="refreshApp">Refresh</button>
+      </div>
+      <div class="scope">
+        <div class="seg" role="group" aria-label="Platform">
+          ${app.listings.map((l) => `<a class="${l.store === st ? 'active' : ''}" href="${appUrl(app.id, r.tab, l.store, cc)}">${STORE[l.store]}</a>`).join('')}
+          ${stores.length < 2 ? `<a href="${appUrl(app.id, 'settings', st, cc)}" class="add" title="Add the other platform">+ ${STORE[stores[0] === 'ios' ? 'android' : 'ios']}</a>` : ''}
+        </div>
+        <div class="seg" role="group" aria-label="Country">
+          ${app.markets.map((c) => `<a class="${c === cc ? 'active' : ''}" href="${appUrl(app.id, r.tab, st, c)}" title="${esc(COUNTRIES[c] || c)} · ${app.keywords_by_country[c] || 0} keywords">${ccLabel(c)}</a>`).join('')}
+          <a href="${appUrl(app.id, 'settings', st, cc)}" class="add" title="Track another country">+ Country</a>
         </div>
       </div>
       <div class="kpis">
@@ -184,42 +225,31 @@ async function renderApp(main, id, tab) {
         <div class="kpi"><div class="label">Ratings</div><div class="value num">${fmt(s.rating_count)}</div></div>
         ${s.installs ? `<div class="kpi"><div class="label">Installs</div><div class="value">${esc(s.installs)}</div></div>` : ''}
         <div class="kpi"><div class="label">Version</div><div class="value">${esc(s.version || '–')}</div></div>
-        <div class="kpi"><div class="label">Keywords</div><div class="value" id="kpiKw">–</div></div>
+        <div class="kpi"><div class="label">Keywords · ${cc.toUpperCase()}</div><div class="value">${app.keywords_by_country[cc] || 0}</div></div>
         <div class="kpi"><div class="label">In top 10</div><div class="value" id="kpiTop">–</div></div>
       </div>
     </div>
-    <nav class="tabs">${tabs.map(([k, l]) => `<a href="#/app/${id}/${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
+    <nav class="tabs">${tabs.map(([k, l]) => `<a href="${appUrl(app.id, k, st, cc)}" class="${k === r.tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
     <section id="tab"></section>`;
 
   $('#refreshApp').onclick = async () => {
-    await api(`/apps/${id}/refresh`, { method: 'POST' });
+    await api(`/apps/${app.id}/refresh`, { method: 'POST' });
     toast('Refreshing… this takes a moment per keyword');
     pollRefresh();
   };
-  $('#deleteApp').onclick = async () => {
-    if (!confirm(`Stop tracking ${app.name}? This deletes its history, keywords and competitors.`)) return;
-    await api(`/apps/${id}`, { method: 'DELETE' });
-    location.hash = '#/';
-    await loadApps();
-  };
+  api(`/apps/${app.id}/keywords?${ctx.qs}`).then((kws) => { const el = $('#kpiTop'); if (el) el.textContent = kws.filter((k) => k.rank && k.rank <= 10).length; }).catch(() => {});
 
-  api(`/apps/${id}/keywords`).then((kws) => {
-    $('#kpiKw').textContent = kws.length;
-    $('#kpiTop').textContent = kws.filter((k) => k.rank && k.rank <= 10).length;
-  }).catch(() => {});
-
-  const el = $('#tab');
-  const fn = { keywords: tabKeywords, competitors: tabCompetitors, reviews: tabReviews, history: tabHistory, claude: tabClaude }[tab] || tabKeywords;
-  await fn(el, app);
+  const fn = { keywords: tabKeywords, competitors: tabCompetitors, reviews: tabReviews, history: tabHistory, claude: tabClaude, settings: tabSettings }[r.tab] || tabKeywords;
+  await fn($('#tab'), ctx);
 }
 
 // ---- keywords tab ----------------------------------------------------------------
 
 const kwSort = { key: 'rank', dir: 1 };
 
-async function tabKeywords(el, app) {
-  const [kws, comps] = await Promise.all([api(`/apps/${app.id}/keywords`), api(`/apps/${app.id}/competitors`)]);
-
+async function tabKeywords(el, ctx) {
+  const { app, store: st, country: cc, qs } = ctx;
+  const [kws, comps] = await Promise.all([api(`/apps/${app.id}/keywords?${qs}`), api(`/apps/${app.id}/competitors?${qs}`)]);
   const sortVal = (k, key) => {
     const v = k[key];
     if (key === 'term') return v;
@@ -231,99 +261,126 @@ async function tabKeywords(el, app) {
     return (x > y ? 1 : x < y ? -1 : 0) * kwSort.dir;
   });
   const th = (key, label, title = '') => `<th class="sortable" data-sort="${key}" title="${title}">${label}${kwSort.key === key ? (kwSort.dir > 0 ? ' ↑' : ' ↓') : ''}</th>`;
+  const many = app.markets.length > 1;
 
   el.innerHTML = `<div class="stack">
     <div class="card">
       <div class="row">
-        <textarea id="newKw" rows="1" placeholder="Add keywords: comma or newline separated, e.g. couple games, date night ideas" style="flex:1;min-width:240px"></textarea>
+        <textarea id="newKw" rows="1" placeholder="Add keywords, comma or newline separated: couple games, date night ideas" style="flex:1;min-width:240px"></textarea>
+        ${many ? `<select id="kwScope" title="Which countries to track these keywords in">
+          <option value="${cc}">${ccLabel(cc)} only</option>
+          <option value="all">All countries (${app.markets.map((c) => c.toUpperCase()).join(', ')})</option></select>` : ''}
         <button class="btn primary" id="addKw">Track</button>
-        <button class="btn" id="ideasBtn" title="Ideas from store autocomplete and competitor metadata (no AI)">Ideas</button>
+        <button class="btn" id="ideasBtn" title="Ideas from ${STORE[st]} autocomplete and competitor metadata (no AI)">Ideas</button>
       </div>
+      <p class="small muted" style="margin:8px 0 0">Keywords belong to a country and are checked on every platform (${app.listings.map((l) => STORE[l.store]).join(' and ')}).</p>
       <div id="ideas"></div>
     </div>
     ${kws.length ? `<div class="grid-2">
       <div class="card table-wrap" style="padding:6px 6px 0">
         <table><thead><tr>
-          ${th('term', 'Keyword')}${th('rank', 'Rank')}<th title="Change since previous check / 7 days ago">Δ / 7d</th>
+          ${th('term', 'Keyword')}${th('rank', 'Rank')}<th title="Change since previous check / since 7 days ago">Δ / 7d</th>
           ${th('popularity', 'Pop.', 'Estimated search popularity (0-100) from store autocomplete')}
           ${th('difficulty', 'Diff.', 'How hard it is to rank: strength of the current top 10 (0-100)')}
-          ${comps.length ? '<th title="Best-ranked competitor">Comp. best</th>' : ''}<th></th>
+          ${comps.length ? '<th title="Best-ranked competitor on this platform">Comp. best</th>' : ''}<th></th>
         </tr></thead>
         <tbody>${sorted.map((k) => {
-          const cr = Object.entries(k.competitor_ranks || {}).filter(([, r]) => r != null).sort((a, b) => a[1] - b[1])[0];
+          const cr = Object.entries(k.competitor_ranks || {}).filter(([, rk]) => rk != null).sort((a, b) => a[1] - b[1])[0];
           const cname = cr ? comps.find((c) => c.id === Number(cr[0]))?.name : null;
           return `<tr data-id="${k.id}">
             <td class="term">${esc(k.term)}</td>
-            <td>${rankCell(k.rank, k.checked_depth)}</td>
-            <td>${deltaCell(k.rank, k.prev_at ? k.prev_rank : undefined) || '<span class="muted small">–</span>'} <span class="small muted">/</span> ${deltaCell(k.rank, k.rank_7d_at ? k.rank_7d : undefined) || '<span class="muted small">–</span>'}</td>
-            <td>${k.popularity == null ? `<button class="btn small ghost" data-pop="${k.id}" title="Estimate popularity">estimate</button>` : meter(k.popularity)}</td>
+            <td>${k.checked_at ? rankCell(k.rank, k.checked_depth) : '<span class="muted small">pending</span>'}</td>
+            <td style="white-space:nowrap">${deltaCell(k.rank, k.prev_at ? k.prev_rank : undefined) || '<span class="muted small">–</span>'} <span class="small muted">/</span> ${deltaCell(k.rank, k.rank_7d_at ? k.rank_7d : undefined) || '<span class="muted small">–</span>'}</td>
+            <td>${k.popularity == null ? `<button class="btn small ghost" data-pop="${k.id}" title="Estimate popularity now">estimate</button>` : meter(k.popularity)}</td>
             <td>${meter(k.difficulty, 'diff')}</td>
             ${comps.length ? `<td class="small">${cr ? `<b>${cr[1]}</b> <span class="muted">${esc((cname || '').slice(0, 18))}</span>` : '<span class="muted">–</span>'}</td>` : ''}
             <td style="white-space:nowrap;text-align:right">
               <button class="btn small ghost" data-check="${k.id}" title="Re-check rank now">↻</button>
-              <button class="btn small ghost" data-del="${k.id}" title="Stop tracking">✕</button></td></tr>`;
+              <button class="btn small ghost" data-del="${k.id}" title="Stop tracking in ${cc.toUpperCase()}">✕</button></td></tr>`;
         }).join('')}</tbody></table>
-        <p class="small muted" style="padding:4px 8px">Rank = position in ${app.store === 'ios' ? 'App Store' : 'Google Play'} search (${app.country.toUpperCase()}), checked up to ${app.store === 'ios' ? 200 : 250} results. Pop. and Diff. are estimates.</p>
+        <p class="small muted" style="padding:4px 8px">Rank = position in ${STORE[st]} search in ${esc(COUNTRIES[cc] || cc.toUpperCase())}, checked up to ${st === 'ios' ? 200 : 250} results. Pop. and Diff. are estimates.</p>
       </div>
-      <div class="card" id="kwDetail"><p class="muted">Select a keyword to see its rank history and who's in the top 10.</p></div>
-    </div>` : `<div class="empty"><h2>No keywords yet</h2><p>Add the search terms you want to rank for. Not sure? Try <b>Ideas</b>, or ask Claude in the Claude tab.</p></div>`}
+      <div class="card" id="kwDetail"><p class="muted">Select a keyword to see its rank history and the current top 10.</p></div>
+    </div>` : `<div class="empty"><h2>No keywords in ${esc(COUNTRIES[cc] || cc.toUpperCase())} yet</h2><p>Add the search terms you want to rank for. Not sure? Try <b>Ideas</b>, or ask Claude in the Claude tab.</p></div>`}
+    ${app.listings.length > 1 || many ? '<div class="card table-wrap" id="matrix"><h3>All platforms & countries</h3><p class="muted small"><span class="spinner"></span> Loading…</p></div>' : ''}
   </div>`;
 
-  const addTerms = async (terms, btn) => busy(btn, async () => {
-    const r = await api(`/apps/${app.id}/keywords`, { body: { terms } });
+  const addTerms = (terms, btn, countries) => busy(btn, async () => {
+    const r = await api(`/apps/${app.id}/keywords`, { body: { terms, countries } });
     toast(`Tracking ${r.added} new keyword${r.added === 1 ? '' : 's'}`);
     await loadApps();
     render();
   });
-  $('#addKw').onclick = (e) => { const v = $('#newKw').value.trim(); if (v) addTerms(v, e.currentTarget); };
+  const scopeCountries = () => ($('#kwScope')?.value === 'all' ? app.markets : [cc]);
+  $('#addKw').onclick = (e) => { const v = $('#newKw').value.trim(); if (v) addTerms(v, e.currentTarget, scopeCountries()); };
   $('#newKw').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#addKw').click(); } };
   $('#ideasBtn').onclick = (e) => busy(e.currentTarget, async () => {
-    const ideas = await api(`/apps/${app.id}/keyword-ideas`);
-    $('#ideas').innerHTML = ideas.length ? `<p class="small muted" style="margin:12px 0 8px">Click + to track. From store autocomplete${comps.length ? ' and competitor titles' : ''}.</p>
-      <div class="chips">${ideas.map((i) => `<span class="chip" title="${esc(i.sources.join(', '))}">${esc(i.term)} <button data-idea="${esc(i.term)}">+</button></span>`).join('')}</div>`
+    const ideas = await api(`/apps/${app.id}/keyword-ideas?${qs}`);
+    $('#ideas').innerHTML = ideas.length ? `<p class="small muted" style="margin:12px 0 8px">Click + to track in ${cc.toUpperCase()}. From ${STORE[st]} autocomplete${comps.length ? ' and competitor titles' : ''}.</p>
+      <div class="chips">${ideas.map((i) => `<span class="chip" title="${esc(i.sources.join(', '))}">${esc(i.term)} <button data-idea="${esc(i.term)}" title="Track">+</button></span>`).join('')}</div>`
       : '<p class="small muted">No ideas yet. Track a few keywords or add competitors first.</p>';
-    $('#ideas').querySelectorAll('[data-idea]').forEach((b) => { b.onclick = () => addTerms([b.dataset.idea], b); });
+    $('#ideas').querySelectorAll('[data-idea]').forEach((b) => { b.onclick = () => addTerms([b.dataset.idea], b, [cc]); });
   });
 
   el.querySelectorAll('th[data-sort]').forEach((t) => { t.onclick = () => {
     const key = t.dataset.sort;
     kwSort.dir = kwSort.key === key ? -kwSort.dir : (key === 'popularity' ? -1 : 1);
     kwSort.key = key;
-    tabKeywords(el, app);
+    tabKeywords(el, ctx);
   }; });
   el.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async (e) => {
     e.stopPropagation();
     const k = kws.find((x) => x.id === Number(b.dataset.del));
-    if (!confirm(`Stop tracking "${k.term}"?`)) return;
+    if (!confirm(`Stop tracking "${k.term}" in ${cc.toUpperCase()}? Its rank history is deleted.`)) return;
     await api(`/keywords/${k.id}`, { method: 'DELETE' });
-    tabKeywords(el, app);
+    await loadApps();
+    render();
   }; });
-  el.querySelectorAll('[data-check]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); busy(b, async () => { await api(`/keywords/${b.dataset.check}/check`, { method: 'POST' }); tabKeywords(el, app); }); }; });
-  el.querySelectorAll('[data-pop]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); busy(b, async () => { await api(`/keywords/${b.dataset.pop}/popularity`, { method: 'POST' }); tabKeywords(el, app); }); }; });
+  el.querySelectorAll('[data-check]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); busy(b, async () => { await api(`/keywords/${b.dataset.check}/check`, { method: 'POST' }); tabKeywords(el, ctx); }); }; });
+  el.querySelectorAll('[data-pop]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); busy(b, async () => { await api(`/keywords/${b.dataset.pop}/popularity`, { body: { store: st } }); tabKeywords(el, ctx); }); }; });
   el.querySelectorAll('tbody tr[data-id]').forEach((tr) => { tr.onclick = () => {
     el.querySelectorAll('tr.selected').forEach((x) => x.classList.remove('selected'));
     tr.classList.add('selected');
-    showKeywordDetail(app, kws.find((k) => k.id === Number(tr.dataset.id)));
+    showKeywordDetail(ctx, kws.find((k) => k.id === Number(tr.dataset.id)));
   }; });
-  if (sorted[0]) el.querySelector('tbody tr[data-id]')?.click();
+  el.querySelector('tbody tr[data-id]')?.click();
+  if ($('#matrix')) renderMatrix(ctx);
 }
 
-async function showKeywordDetail(app, kw) {
+/** Term × (platform, country) rank grid for the whole app. */
+async function renderMatrix(ctx) {
+  const { app } = ctx;
+  const cols = app.listings.flatMap((l) => app.markets.map((c) => ({ store: l.store, country: c })));
+  const data = await Promise.all(cols.map((c) => api(`/apps/${app.id}/keywords?store=${c.store}&country=${c.country}`)));
+  const terms = [...new Set(data.flat().map((k) => k.term))].sort();
+  const box = $('#matrix');
+  if (!box) return;
+  if (!terms.length) { box.remove(); return; }
+  const lookup = cols.map((_, i) => Object.fromEntries(data[i].map((k) => [k.term, k])));
+  box.innerHTML = `<h3 style="margin-bottom:8px">All platforms & countries</h3><table>
+    <thead><tr><th>Keyword</th>${cols.map((c) => `<th style="white-space:nowrap"><a href="${appUrl(app.id, 'keywords', c.store, c.country)}" style="color:inherit">${c.store === 'ios' ? 'iOS' : 'Play'} ${ccLabel(c.country)}</a></th>`).join('')}</tr></thead>
+    <tbody>${terms.map((t) => `<tr><td class="term">${esc(t)}</td>${cols.map((c, i) => {
+      const k = lookup[i][t];
+      if (!k) return '<td><span class="muted small" title="Not tracked in this country">·</span></td>';
+      return `<td style="white-space:nowrap">${k.checked_at ? rankCell(k.rank, k.checked_depth) : '<span class="muted small">…</span>'} ${deltaCell(k.rank, k.rank_7d_at ? k.rank_7d : undefined)}</td>`;
+    }).join('')}</tr>`).join('')}</tbody></table>
+    <p class="small muted">· = not tracked in that country. Arrows show the change over 7 days. Click a column to open it.</p>`;
+}
+
+async function showKeywordDetail(ctx, kw) {
+  const { store: st, listing } = ctx;
   const box = $('#kwDetail');
-  const [hist, top] = await Promise.all([api(`/keywords/${kw.id}/history?days=180`), api(`/keywords/${kw.id}/top`)]);
+  const [hist, top] = await Promise.all([api(`/keywords/${kw.id}/history?store=${st}&days=180`), api(`/keywords/${kw.id}/top?store=${st}`)]);
   destroyCharts();
-  box.innerHTML = `<div class="row"><h3>“${esc(kw.term)}”</h3><span class="spacer"></span><span class="small muted">checked ${ago(kw.checked_at)}</span></div>
+  box.innerHTML = `<div class="row"><h3>“${esc(kw.term)}”</h3><span class="small muted">${STORE[st]} · ${ccLabel(kw.country)}</span><span class="spacer"></span><span class="small muted">checked ${ago(kw.checked_at)}</span></div>
     <div class="chart-box" style="height:200px;margin:10px 0 14px"><canvas id="rankChart"></canvas></div>
     <h3 style="margin-bottom:6px">Top 10 right now</h3>
     <ol class="top-list">${(top.top_apps || []).map((a, i) => `<li>
       <span class="pos">${i + 1}</span>${iconImg(a.icon, 'sm')}
-      <div class="t"><div class="${a.id === app.store_id ? 'mine' : ''}">${esc(a.name)}</div><div class="small muted">${esc(a.developer || '')}</div></div>
-      <span class="small muted num" title="Ratings">${a.ratingCount != null ? fmt(a.ratingCount) : ''} ${a.rating ? `★${Number(a.rating).toFixed(1)}` : ''}</span></li>`).join('')}</ol>`;
-  const css = getComputedStyle(document.documentElement);
-  const color = css.getPropertyValue('--accent').trim();
-  const grid = css.getPropertyValue('--border').trim();
-  const muted = css.getPropertyValue('--muted').trim();
+      <div class="t"><div class="${a.id === listing.store_id ? 'mine' : ''}">${esc(a.name)}</div><div class="small muted">${esc(a.developer || '')}</div></div>
+      <span class="small muted num" title="Ratings">${a.ratingCount != null ? fmt(a.ratingCount) : ''} ${a.rating ? `★${Number(a.rating).toFixed(1)}` : ''}</span></li>`).join('') || '<li class="muted">Not checked yet.</li>'}</ol>`;
   const depth = kw.checked_depth || 200;
+  const muted = cssVar('--muted'), grid = cssVar('--border'), color = cssVar('--accent');
   state.charts.push(new Chart($('#rankChart'), {
     type: 'line',
     data: {
@@ -343,70 +400,75 @@ async function showKeywordDetail(app, kw) {
 
 // ---- competitors tab -------------------------------------------------------------
 
-async function tabCompetitors(el, app) {
-  const [comps, kws] = await Promise.all([api(`/apps/${app.id}/competitors`), api(`/apps/${app.id}/keywords`)]);
-  const mine = app.snapshot || {};
+async function tabCompetitors(el, ctx) {
+  const { app, store: st, country: cc, qs, listing } = ctx;
+  const [comps, kws] = await Promise.all([api(`/apps/${app.id}/competitors?${qs}`), api(`/apps/${app.id}/keywords?${qs}`)]);
+  const mine = listing.snapshots[cc] || {};
   el.innerHTML = `<div class="stack">
-    <div class="row"><h2>Competitors</h2><span class="spacer"></span><button class="btn primary" id="addComp">+ Add competitor</button></div>
+    <div class="row"><h2>${STORE[st]} competitors</h2><span class="small muted">data for ${ccLabel(cc)}</span><span class="spacer"></span><button class="btn primary" id="addComp">+ Add competitor</button></div>
     ${comps.length ? `
     <div class="card table-wrap"><table>
-      <thead><tr><th>App</th><th>${app.store === 'ios' ? 'Subtitle' : 'Short description'}</th><th>Rating</th><th>Ratings</th>${app.store === 'android' ? '<th>Installs</th>' : ''}<th>Version</th><th></th></tr></thead>
+      <thead><tr><th>App</th><th>${st === 'ios' ? 'Subtitle' : 'Short description'}</th><th>Rating</th><th>Ratings</th>${st === 'android' ? '<th>Installs</th>' : ''}<th>Version</th><th></th></tr></thead>
       <tbody>
-        <tr style="background:var(--accent-soft)"><td><div class="row" style="flex-wrap:nowrap">${iconImg(app.icon, 'sm')}<b>${esc(mine.title || app.name)}</b> <span class="badge">you</span></div></td>
-          <td class="small">${esc(mine.subtitle || '')}</td><td class="num">${mine.rating?.toFixed(2) ?? '–'}</td><td class="num">${fmt(mine.rating_count)}</td>${app.store === 'android' ? `<td>${esc(mine.installs || '')}</td>` : ''}<td>${esc(mine.version || '')}</td><td></td></tr>
+        <tr style="background:var(--accent-soft)"><td><div class="row" style="flex-wrap:nowrap">${iconImg(listing.icon, 'sm')}<b>${esc(mine.title || listing.name)}</b> <span class="badge">you</span></div></td>
+          <td class="small">${esc(mine.subtitle || '')}</td><td class="num">${mine.rating?.toFixed(2) ?? '–'}</td><td class="num">${fmt(mine.rating_count)}</td>${st === 'android' ? `<td>${esc(mine.installs || '')}</td>` : ''}<td>${esc(mine.version || '')}</td><td></td></tr>
         ${comps.map((c) => `<tr><td><div class="row" style="flex-wrap:nowrap">${iconImg(c.icon, 'sm')}<a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:var(--text)">${esc(c.title || c.name)}</a></div></td>
-          <td class="small">${esc(c.subtitle || '')}</td><td class="num">${c.rating?.toFixed(2) ?? '–'}</td><td class="num">${fmt(c.rating_count)}</td>${app.store === 'android' ? `<td>${esc(c.installs || '')}</td>` : ''}<td>${esc(c.version || '')}</td>
+          <td class="small">${esc(c.subtitle || '')}</td><td class="num">${c.rating?.toFixed(2) ?? '–'}</td><td class="num">${fmt(c.rating_count)}</td>${st === 'android' ? `<td>${esc(c.installs || '')}</td>` : ''}<td>${esc(c.version || '')}</td>
           <td><button class="btn small ghost" data-del="${c.id}" title="Remove competitor">✕</button></td></tr>`).join('')}
       </tbody></table></div>
-    ${kws.length ? `<div class="card table-wrap"><h3 style="margin-bottom:8px">Keyword ranks: you vs competitors</h3><table>
+    ${kws.length ? `<div class="card table-wrap"><h3 style="margin-bottom:8px">Keyword ranks in ${ccLabel(cc)}: you vs competitors</h3><table>
       <thead><tr><th>Keyword</th><th>You</th>${comps.map((c) => `<th title="${esc(c.name)}">${esc((c.name || '').slice(0, 14))}</th>`).join('')}</tr></thead>
       <tbody>${kws.map((k) => `<tr><td>${esc(k.term)}</td><td>${rankCell(k.rank, k.checked_depth)}</td>${comps.map((c) => {
-        const r = k.competitor_ranks?.[c.id];
-        const better = r != null && (k.rank == null || r < k.rank);
-        return `<td>${r === undefined ? '<span class="muted small">next check</span>' : `<span style="${better ? 'color:var(--bad);font-weight:650' : ''}">${r ?? '<span class="muted">–</span>'}</span>`}</td>`;
+        const rk = k.competitor_ranks?.[c.id];
+        const better = rk != null && (k.rank == null || rk < k.rank);
+        return `<td>${rk === undefined ? '<span class="muted small">next check</span>' : `<span style="${better ? 'color:var(--bad);font-weight:650' : ''}">${rk ?? '<span class="muted">–</span>'}</span>`}</td>`;
       }).join('')}</tr>`).join('')}</tbody></table>
       <p class="small muted">Red = competitor outranks you. Competitor ranks are captured on each rank check.</p></div>` : ''}
-    ` : `<div class="empty"><h2>No competitors yet</h2><p>Add the apps you compete with to compare ratings and metadata, see who outranks you per keyword, and feed better context to Claude.</p></div>`}
+    ` : `<div class="empty"><h2>No ${STORE[st]} competitors yet</h2><p>Add the apps you compete with to compare ratings and metadata, see who outranks you on each keyword in every country, and give Claude better context.</p></div>`}
   </div>`;
-  $('#addComp').onclick = () => openAddApp({ competitorOf: app });
+  $('#addComp').onclick = () => openAddCompetitor(ctx);
   el.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async () => {
     if (!confirm('Remove this competitor?')) return;
-    await api(`/apps/${b.dataset.del}`, { method: 'DELETE' });
-    tabCompetitors(el, app);
+    await api(`/competitors/${b.dataset.del}`, { method: 'DELETE' });
+    tabCompetitors(el, ctx);
   }; });
 }
 
 // ---- reviews tab -----------------------------------------------------------------
 
-async function tabReviews(el, app, maxRating = 5) {
-  const { stats, reviews } = await api(`/apps/${app.id}/reviews?limit=200&max_rating=${maxRating}`);
+async function tabReviews(el, ctx, opts = { maxRating: 5, allCountries: false }) {
+  const { app, store: st, country: cc } = ctx;
+  const { stats, reviews } = await api(`/apps/${app.id}/reviews?store=${st}&country=${opts.allCountries ? 'all' : cc}&limit=200&max_rating=${opts.maxRating}`);
   const total = stats.reduce((s, x) => s + x.n, 0);
   const byStar = Object.fromEntries(stats.map((s) => [s.rating, s.n]));
   el.innerHTML = `<div class="grid-2">
     <div class="card">
-      <div class="row"><h2>Recent reviews</h2><span class="spacer"></span>
-        <select id="ratingFilter">${[5, 4, 3, 2, 1].map((n) => `<option value="${n}" ${n === maxRating ? 'selected' : ''}>${n === 5 ? 'All ratings' : `${n}★ and below`}</option>`).join('')}</select></div>
+      <div class="row"><h2>${STORE[st]} reviews</h2><span class="spacer"></span>
+        ${app.markets.length > 1 ? `<select id="revCountry"><option value="0">${ccLabel(cc)}</option><option value="1" ${opts.allCountries ? 'selected' : ''}>All countries</option></select>` : ''}
+        <select id="ratingFilter">${[5, 4, 3, 2, 1].map((n) => `<option value="${n}" ${n === opts.maxRating ? 'selected' : ''}>${n === 5 ? 'All ratings' : `${n}★ and below`}</option>`).join('')}</select></div>
       ${reviews.map((r) => `<div class="review">
         <div class="row"><span class="stars">${stars(r.rating)}</span><span class="title">${esc(r.title || '')}</span><span class="spacer"></span>
-        <span class="small muted">${esc(r.author || '')} · v${esc(r.version || '?')} · ${esc((r.reviewed_at || '').slice(0, 10))}</span></div>
+        <span class="small muted">${esc(r.author || '')} · ${r.country.toUpperCase()} · v${esc(r.version || '?')} · ${esc((r.reviewed_at || '').slice(0, 10))}</span></div>
         <p>${esc(r.body || '')}</p></div>`).join('') || '<p class="muted">No reviews stored yet. They are fetched on each refresh.</p>'}
     </div>
     <div class="stack">
       <div class="card"><h3 style="margin-bottom:10px">Stored reviews (${fmt(total)})</h3>
         <div class="dist">${[5, 4, 3, 2, 1].map((n) => `<span class="small">${n}★</span><div class="track"><div class="fill" style="width:${total ? ((byStar[n] || 0) / total) * 100 : 0}%"></div></div><span class="small muted num">${byStar[n] || 0}</span>`).join('')}</div>
-        <p class="small muted">The stores only expose recent reviews (Apple: last ~500, Play: newest ~150 per fetch), so history builds up as the tracker runs.</p></div>
+        <p class="small muted">The stores only expose recent reviews (Apple: last ~500 per country, Play: newest ~150 per fetch), so the archive builds up as the tracker runs.</p></div>
       <div class="card"><h3>Want the gist?</h3><p class="small muted">Claude can summarise complaints, praise and feature requests.</p>
-        <a class="btn" href="#/app/${app.id}/claude">Analyse with Claude →</a></div>
+        <a class="btn" href="${appUrl(app.id, 'claude', st, cc)}">Analyse with Claude →</a></div>
     </div></div>`;
-  $('#ratingFilter').onchange = (e) => tabReviews(el, app, Number(e.target.value));
+  $('#ratingFilter').onchange = (e) => tabReviews(el, ctx, { ...opts, maxRating: Number(e.target.value) });
+  const rc = $('#revCountry');
+  if (rc) rc.onchange = (e) => tabReviews(el, ctx, { ...opts, allCountries: e.target.value === '1' });
 }
 
 // ---- history tab -----------------------------------------------------------------
 
-async function tabHistory(el, app) {
-  const [mine, comps] = await Promise.all([api(`/apps/${app.id}/history`), api(`/apps/${app.id}/competitors`)]);
-  const snaps = mine.reverse(); // oldest first
-  const fields = [['title', 'Title'], ['subtitle', app.store === 'ios' ? 'Subtitle' : 'Short description'], ['version', 'Version'], ['genre', 'Category'], ['price', 'Price'], ['screenshots', 'Screenshots'], ['description', 'Description']];
+async function tabHistory(el, ctx) {
+  const { app, store: st, country: cc, qs } = ctx;
+  const { mine, competitors } = await api(`/apps/${app.id}/history?${qs}`);
+  const fields = [['title', 'Title'], ['subtitle', st === 'ios' ? 'Subtitle' : 'Short description'], ['version', 'Version'], ['genre', 'Category'], ['price', 'Price'], ['screenshots', 'Screenshots'], ['description', 'Description']];
   const diff = (list, who) => {
     const out = [];
     for (let i = 1; i < list.length; i++) {
@@ -417,22 +479,20 @@ async function tabHistory(el, app) {
     }
     return out;
   };
-  const compHist = await Promise.all(comps.map(async (c) => diff((await api(`/apps/${c.id}/history`)).reverse(), c.title || c.name)));
-  const changes = [...diff(snaps, null), ...compHist.flat()].sort((x, y) => (x.at < y.at ? -1 : 1));
-  // One point per day for the chart.
+  const snaps = [...mine].reverse(); // oldest first
+  const changes = [...diff(snaps, null), ...competitors.flatMap((c) => diff([...c.snapshots].reverse(), c.name))].sort((x, y) => (x.at < y.at ? 1 : -1));
   const daily = new Map();
   for (const s of snaps) daily.set(s.fetched_at.slice(0, 10), s);
   const pts = [...daily.entries()];
   el.innerHTML = `<div class="grid-2">
-    <div class="card"><h3>Rating & rating count</h3><div class="chart-box"><canvas id="ratingChart"></canvas></div>
+    <div class="card"><h3>Rating & rating count · ${STORE[st]} ${ccLabel(cc)}</h3><div class="chart-box"><canvas id="ratingChart"></canvas></div>
       ${pts.length < 2 ? '<p class="small muted">The chart fills in as daily snapshots accumulate.</p>' : ''}</div>
     <div class="card"><h3 style="margin-bottom:4px">Metadata changes</h3>
-      ${changes.reverse().map((c) => `<div class="change"><div class="field">${c.who ? `${esc(c.who)} · ` : ''}${c.label} · ${esc(c.at.slice(0, 10))}</div>
+      ${changes.map((c) => `<div class="change"><div class="field">${c.who ? `${esc(c.who)} · ` : ''}${c.label} · ${esc(c.at.slice(0, 10))}</div>
         ${c.long ? '<div class="small muted">Description updated</div>' : `<div><del>${esc(c.a)}</del> → <ins>${esc(c.b)}</ins></div>`}</div>`).join('')
-        || '<p class="small muted">No changes recorded yet. Every refresh snapshots the listing, so title, subtitle and version changes (yours and competitors\') show up here.</p>'}
+        || "<p class=\"small muted\">No changes recorded yet. Every refresh snapshots the listing, so title, subtitle and version changes (yours and competitors') show up here.</p>"}
     </div></div>`;
-  const css = getComputedStyle(document.documentElement);
-  const accent = css.getPropertyValue('--accent').trim(), muted = css.getPropertyValue('--muted').trim(), grid = css.getPropertyValue('--border').trim();
+  const accent = cssVar('--accent'), muted = cssVar('--muted'), grid = cssVar('--border');
   state.charts.push(new Chart($('#ratingChart'), {
     type: 'line',
     data: {
@@ -457,23 +517,24 @@ async function tabHistory(el, app) {
 
 // ---- Claude tab --------------------------------------------------------------------
 
-async function tabClaude(el, app) {
+async function tabClaude(el, ctx) {
+  const { app, store: st, country: cc } = ctx;
   const ai = state.status?.ai || (await loadStatus())?.ai;
   const runs = await api(`/apps/${app.id}/ai`);
   const label = { keywords: 'Keyword suggestions', metadata: 'Metadata rewrite', reviews: 'Review analysis', ask: 'Question' };
   el.innerHTML = `<div class="stack">
-    ${ai?.provider === 'none' ? `<div class="card" style="border-color:var(--warn)"><b>Claude isn't connected.</b> <span class="muted">${esc(ai.help)}</span></div>` : `<p class="small muted" style="margin:0">Using ${ai?.provider === 'api' ? `the Anthropic API (${esc(ai.model)})` : 'your Claude Code login'}. Claude sees this app's metadata, keywords, competitors and recent reviews.</p>`}
+    ${ai?.provider === 'none' ? `<div class="card" style="border-color:var(--warn)"><b>Claude isn't connected.</b> <span class="muted">${esc(ai.help)}</span></div>` : `<p class="small muted" style="margin:0">Using ${ai?.provider === 'api' ? `the Anthropic API (${esc(ai.model)})` : 'your Claude Code login'}. Claude sees this app's <b>${STORE[st]}</b> data for <b>${esc(COUNTRIES[cc] || cc.toUpperCase())}</b>: metadata, keywords, competitors and recent reviews. Switch platform or country above to change that.</p>`}
     <div class="ai-actions">
-      <button class="btn ai-action" data-task="keywords"><b>Suggest keywords</b><span>20 new terms worth tracking, one click to add</span></button>
-      <button class="btn ai-action" data-task="metadata"><b>Optimise metadata</b><span>Title / ${app.store === 'ios' ? 'subtitle / keyword field' : 'short description'} options</span></button>
+      <button class="btn ai-action" data-task="keywords"><b>Suggest keywords</b><span>20 new terms for ${ccLabel(cc)}, one click to track</span></button>
+      <button class="btn ai-action" data-task="metadata"><b>Optimise metadata</b><span>Title / ${st === 'ios' ? 'subtitle / keyword field' : 'short description'} options</span></button>
       <button class="btn ai-action" data-task="reviews"><b>Analyse reviews</b><span>Complaints, praise, feature requests</span></button>
     </div>
     <div class="card"><div class="row">
       <input type="text" id="question" placeholder="Ask anything, e.g. “Why did I drop for couple games?” or “Which keywords should I drop?”" style="flex:1;min-width:240px">
       <button class="btn primary" id="askBtn">Ask Claude</button></div></div>
     <div class="card" id="aiOut" hidden></div>
-    ${runs.length ? `<div class="card"><h3>Earlier results</h3>${runs.map((r) => `<details class="run"><summary>${label[r.kind] || r.kind}${r.input ? `: “${esc(r.input.slice(0, 80))}”` : ''} · ${ago(r.created_at)}</summary>
-      <div class="md">${r.kind === 'keywords' ? keywordList(JSON.parse(r.output || '{}'), app, false) : md(r.output)}</div></details>`).join('')}</div>` : ''}
+    ${runs.length ? `<div class="card"><h3>Earlier results</h3>${runs.map((r) => `<details class="run"><summary>${label[r.kind] || r.kind}${r.input ? `: “${esc(r.input.slice(0, 80))}”` : ''} · ${r.store ? STORE[r.store] : ''} ${r.country ? r.country.toUpperCase() : ''} · ${ago(r.created_at)}</summary>
+      <div class="md">${r.kind === 'keywords' ? keywordList(JSON.parse(r.output || '{}'), false, r.country) : md(r.output)}</div></details>`).join('')}</div>` : ''}
   </div>`;
 
   const out = $('#aiOut');
@@ -481,8 +542,8 @@ async function tabClaude(el, app) {
     out.hidden = false;
     out.innerHTML = '<p class="muted"><span class="spinner"></span> Claude is thinking. This can take up to a minute.</p>';
     try {
-      const { result } = await api(`/apps/${app.id}/ai/${task}`, { body: { question } });
-      out.innerHTML = task === 'keywords' ? keywordList(result, app, true) : `<div class="md">${md(result)}</div>`;
+      const { result } = await api(`/apps/${app.id}/ai/${task}`, { body: { store: st, country: cc, question } });
+      out.innerHTML = task === 'keywords' ? keywordList(result, true, cc) : `<div class="md">${md(result)}</div>`;
       wireKeywordAdds(out, app);
     } catch (e) {
       out.innerHTML = `<p style="color:var(--bad)">${esc(e.message)}</p>`;
@@ -494,74 +555,204 @@ async function tabClaude(el, app) {
   wireKeywordAdds(el, app);
 }
 
-function keywordList(result, app, fresh) {
+function keywordList(result, fresh, country) {
   const list = result?.keywords || [];
   const pr = { high: 0, medium: 1, low: 2 };
-  return `${fresh ? '<div class="row"><h3>Suggested keywords</h3><span class="spacer"></span><button class="btn small" data-addall>Track all high priority</button></div>' : ''}
+  return `${fresh ? `<div class="row"><h3>Suggested keywords for ${ccLabel(country)}</h3><span class="spacer"></span><button class="btn small" data-addall="${country}">Track all high priority</button></div>` : ''}
     <table><tbody>${[...list].sort((a, b) => pr[a.priority] - pr[b.priority]).map((k) => `<tr>
       <td><b>${esc(k.term)}</b></td><td><span class="badge">${esc(k.priority)}</span></td><td class="small muted">${esc(k.reason)}</td>
-      <td><button class="btn small" data-addkw="${esc(k.term)}">+ Track</button></td></tr>`).join('')}</tbody></table>`;
+      <td><button class="btn small" data-addkw="${esc(k.term)}" data-country="${esc(country || '')}">+ Track</button></td></tr>`).join('')}</tbody></table>`;
 }
 
 function wireKeywordAdds(root, app) {
   root.querySelectorAll('[data-addkw]').forEach((b) => { b.onclick = () => busy(b, async () => {
-    await api(`/apps/${app.id}/keywords`, { body: { terms: [b.dataset.addkw] } });
+    await api(`/apps/${app.id}/keywords`, { body: { terms: [b.dataset.addkw], countries: b.dataset.country ? [b.dataset.country] : undefined } });
     b.textContent = '✓ Tracking';
     b.disabled = true;
     loadApps();
   }); });
   root.querySelectorAll('[data-addall]').forEach((b) => { b.onclick = () => busy(b, async () => {
     const terms = [...root.querySelectorAll('tr')].filter((tr) => tr.querySelector('.badge')?.textContent === 'high').map((tr) => tr.querySelector('[data-addkw]').dataset.addkw);
-    const r = await api(`/apps/${app.id}/keywords`, { body: { terms } });
+    const r = await api(`/apps/${app.id}/keywords`, { body: { terms, countries: [b.dataset.addall] } });
     toast(`Tracking ${r.added} keywords`);
     loadApps();
   }); });
 }
 
-// ---- add app / competitor modal -------------------------------------------------
+// ---- settings tab: name, platforms, countries ----------------------------------------
 
-function openAddApp({ competitorOf } = {}) {
-  const dlg = $('#modal');
-  const form = $('#modalForm');
-  const lockedStore = competitorOf?.store;
-  form.innerHTML = `
-    <h2>${competitorOf ? `Add a competitor to ${esc(competitorOf.name)}` : 'Track an app'}</h2>
-    <div><label>Store link, App Store ID or Play package name</label>
-      <div class="row" style="margin-top:4px"><input type="text" id="appInput" placeholder="https://apps.apple.com/us/app/…/id123456789" style="flex:1">
-      ${competitorOf ? '' : `<select id="appCountry">${COUNTRIES.map((c) => `<option>${c}</option>`).join('')}</select>`}
-      <button class="btn primary" id="appAdd" type="button">Add</button></div>
-      ${competitorOf ? '' : '<div class="small muted" style="margin-top:4px">Country = the store you want to track rankings in. Add the app again for another country.</div>'}</div>
-    <div><label>…or search by name</label>
+async function tabSettings(el, ctx) {
+  const { app } = ctx;
+  const missing = ['ios', 'android'].filter((s) => !app.listings.some((l) => l.store === s));
+  el.innerHTML = `<div class="stack">
+    <div class="card"><h3>Name</h3>
+      <div class="row" style="margin-top:8px"><input type="text" id="appName" value="${esc(app.name)}" style="flex:1;max-width:420px"><button class="btn" id="saveName">Save</button></div></div>
+
+    <div class="card"><h3>Platforms</h3>
+      <div class="table-wrap"><table style="margin-top:6px"><tbody>${app.listings.map((l) => `<tr>
+        <td>${storeBadge(l.store)}</td><td><div class="row" style="flex-wrap:nowrap">${iconImg(l.icon, 'sm')} ${esc(l.name)}</div></td>
+        <td class="small muted">${esc(l.store_id)}</td><td>${l.url ? `<a href="${esc(l.url)}" target="_blank" rel="noopener" class="small">Store page ↗</a>` : ''}</td>
+        <td style="text-align:right">${app.listings.length > 1 ? `<button class="btn small ghost" data-rmstore="${l.store}">Remove</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+      ${missing.length ? `<div class="row" style="margin-top:12px">
+        <input type="text" id="newListing" placeholder="${missing[0] === 'android' ? 'Google Play link or package name, e.g. com.example.app' : 'App Store link or ID, e.g. https://apps.apple.com/us/app/…/id123456789'}" style="flex:1;min-width:260px">
+        <button class="btn primary" id="addListing">Add ${STORE[missing[0]]}</button></div>
+        <p class="small muted">Keywords, countries and history are shared, so you see iOS and Android side by side.</p>` : ''}
+    </div>
+
+    <div class="card"><h3>Countries</h3>
+      <table style="margin-top:6px"><tbody>${app.markets.map((c) => `<tr>
+        <td style="white-space:nowrap">${ccLabel(c)}</td><td>${esc(COUNTRIES[c] || '')}</td><td class="small muted">${app.keywords_by_country[c] || 0} keywords</td>
+        <td style="text-align:right">${app.markets.length > 1 ? `<button class="btn small ghost" data-rmcc="${c}">Remove</button>` : ''}</td></tr>`).join('')}</tbody></table>
+      <div class="row" style="margin-top:12px">
+        <select id="newCountry">${Object.entries(COUNTRIES).filter(([c]) => !app.markets.includes(c)).map(([c, n]) => `<option value="${c}">${flag(c)} ${esc(n)}</option>`).join('')}<option value="other">Other (type a code)…</option></select>
+        <input type="text" id="newCountryCode" placeholder="2-letter code" maxlength="2" style="width:110px" hidden>
+        <label class="small row" style="gap:6px">Copy keywords from <select id="copyFrom"><option value="">none</option>${app.markets.map((c) => `<option value="${c}" ${c === app.markets[0] ? 'selected' : ''}>${c.toUpperCase()}</option>`).join('')}</select></label>
+        <button class="btn primary" id="addCountry">Add country</button></div>
+      <p class="small muted">Each country has its own keywords, ranks, ratings and reviews. Copying keywords is handy for countries that search in the same language.</p>
+    </div>
+
+    <div class="card" style="border-color:var(--bad)"><h3>Delete app</h3>
+      <p class="small muted">Deletes this app's platforms, countries, keywords, competitors and all history.</p>
+      <button class="btn" id="deleteApp" style="color:var(--bad)">Delete ${esc(app.name)}</button></div>
+  </div>`;
+
+  const after = async (msg) => { if (msg) toast(msg); await loadApps(); render(); };
+  $('#saveName').onclick = (e) => busy(e.currentTarget, async () => { await api(`/apps/${app.id}`, { method: 'PATCH', body: { name: $('#appName').value } }); after('Saved'); });
+  $('#addListing')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+    const v = $('#newListing').value.trim();
+    if (!v) return;
+    toast('Adding platform… checking ranks for every keyword');
+    await api(`/apps/${app.id}/listings`, { body: { input: v } });
+    after('Platform added');
+  }));
+  el.querySelectorAll('[data-rmstore]').forEach((b) => { b.onclick = async () => {
+    if (!confirm(`Remove the ${STORE[b.dataset.rmstore]} listing and its rank history?`)) return;
+    await busy(b, () => api(`/apps/${app.id}/listings/${b.dataset.rmstore}`, { method: 'DELETE' }));
+    after('Platform removed');
+  }; });
+  $('#newCountry').onchange = (e) => { $('#newCountryCode').hidden = e.target.value !== 'other'; };
+  $('#addCountry').onclick = (e) => busy(e.currentTarget, async () => {
+    const sel = $('#newCountry').value;
+    const country = (sel === 'other' ? $('#newCountryCode').value.trim() : sel).toLowerCase();
+    if (!country) return;
+    toast(`Adding ${country.toUpperCase()}… fetching data for every platform`);
+    await api(`/apps/${app.id}/markets`, { body: { country, copy_from: $('#copyFrom').value || null } });
+    await loadApps();
+    location.hash = appUrl(app.id, 'keywords', ctx.store, country);
+    toast(`Now tracking ${country.toUpperCase()}`);
+  });
+  el.querySelectorAll('[data-rmcc]').forEach((b) => { b.onclick = async () => {
+    if (!confirm(`Stop tracking ${b.dataset.rmcc.toUpperCase()}? Its keywords and rank history are deleted.`)) return;
+    await busy(b, () => api(`/apps/${app.id}/markets/${b.dataset.rmcc}`, { method: 'DELETE' }));
+    after('Country removed');
+  }; });
+  $('#deleteApp').onclick = async () => {
+    if (!confirm(`Delete ${app.name} and all its history? This can't be undone.`)) return;
+    await api(`/apps/${app.id}`, { method: 'DELETE' });
+    await loadApps();
+    location.hash = '#/';
+    toast('App deleted');
+  };
+}
+
+// ---- modals ---------------------------------------------------------------------
+
+function searchBlock(storeChoice, countryFn, onPick) {
+  return {
+    html: `<div><label>…or search by name</label>
       <div class="row" style="margin-top:4px">
         <input type="text" id="appSearch" placeholder="App name" style="flex:1">
-        <select id="appStore" ${lockedStore ? 'disabled' : ''}><option value="ios" ${lockedStore === 'ios' ? 'selected' : ''}>App Store</option><option value="android" ${lockedStore === 'android' ? 'selected' : ''}>Google Play</option></select>
+        ${storeChoice.length > 1 ? `<select id="appStore">${storeChoice.map((s) => `<option value="${s}">${STORE[s]}</option>`).join('')}</select>` : ''}
         <button class="btn" id="appSearchBtn" type="button">Search</button></div></div>
-    <div class="results" id="appResults" hidden></div>
-    <div class="row"><span class="spacer"></span><button class="btn ghost" value="cancel">Close</button></div>`;
-  const country = () => competitorOf?.country || $('#appCountry').value;
-  const add = (input, store, btn) => busy(btn, async () => {
-    const body = { input, store, country: country() };
-    const created = competitorOf ? await api(`/apps/${competitorOf.id}/competitors`, { body }) : await api('/apps', { body });
+      <div class="results" id="appResults" hidden></div>`,
+    wire() {
+      $('#appSearch').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#appSearchBtn').click(); } };
+      $('#appSearchBtn').onclick = (e) => busy(e.currentTarget, async () => {
+        const term = $('#appSearch').value.trim();
+        if (!term) return;
+        const st = $('#appStore')?.value || storeChoice[0];
+        const results = await api(`/search?store=${st}&country=${countryFn()}&term=${encodeURIComponent(term)}`);
+        const box = $('#appResults');
+        box.hidden = false;
+        box.innerHTML = results.map((r) => `<button type="button" data-id="${esc(r.id)}">${iconImg(r.icon, 'sm')}<div style="flex:1;min-width:0"><div>${esc(r.name)}</div><div class="small muted">${esc(r.developer || '')}</div></div><span class="small muted">${r.ratingCount != null ? fmt(r.ratingCount) : ''}</span></button>`).join('') || '<p class="muted" style="padding:10px">No results</p>';
+        box.querySelectorAll('button[data-id]').forEach((b) => { b.onclick = () => onPick(b.dataset.id, st, b); });
+      });
+    },
+  };
+}
+
+function openAddApp() {
+  const dlg = $('#modal');
+  const form = $('#modalForm');
+  const picked = new Set(['us']);
+  const search = searchBlock(['ios', 'android'], () => [...picked][0] || 'us', (id, st) => {
+    $(st === 'ios' ? '#iosInput' : '#playInput').value = id;
+    $('#appResults').hidden = true;
+  });
+  form.innerHTML = `
+    <h2>Track an app</h2>
+    <div><label for="iosInput">App Store link or ID</label>
+      <input type="text" id="iosInput" placeholder="https://apps.apple.com/us/app/…/id123456789" style="margin-top:4px"></div>
+    <div><label for="playInput">Google Play link or package name</label>
+      <input type="text" id="playInput" placeholder="https://play.google.com/store/apps/details?id=com.example.app" style="margin-top:4px"></div>
+    <p class="small muted" style="margin:-4px 0 0">Fill in one or both. If your app is on both stores, add both so they're grouped as one app.</p>
+    ${search.html}
+    <div><label>Countries to track</label>
+      <div class="chips" id="ccChips" style="margin-top:6px"></div>
+      <div class="row" style="margin-top:6px"><select id="ccAdd"><option value="">+ Add country…</option>${Object.entries(COUNTRIES).map(([c, n]) => `<option value="${c}">${flag(c)} ${esc(n)}</option>`).join('')}</select>
+      <input type="text" id="ccCustom" placeholder="or a code, e.g. hu" maxlength="2" style="width:150px"></div></div>
+    <div class="row"><span class="spacer"></span><button class="btn ghost" value="cancel">Cancel</button><button class="btn primary" id="createApp" type="button">Add app</button></div>`;
+  const drawChips = () => {
+    $('#ccChips').innerHTML = [...picked].map((c) => `<span class="chip">${ccLabel(c)} <button type="button" data-rm="${c}" title="Remove">×</button></span>`).join('') || '<span class="small muted">Pick at least one country</span>';
+    $('#ccChips').querySelectorAll('[data-rm]').forEach((b) => { b.onclick = () => { picked.delete(b.dataset.rm); drawChips(); }; });
+  };
+  drawChips();
+  $('#ccAdd').onchange = (e) => { if (e.target.value) picked.add(e.target.value); e.target.value = ''; drawChips(); };
+  $('#ccCustom').onkeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); const v = e.target.value.trim().toLowerCase(); if (/^[a-z]{2}$/.test(v)) { picked.add(v); e.target.value = ''; drawChips(); } }
+  };
+  search.wire();
+  $('#createApp').onclick = (e) => busy(e.currentTarget, async () => {
+    const custom = $('#ccCustom').value.trim().toLowerCase();
+    if (/^[a-z]{2}$/.test(custom)) picked.add(custom);
+    const inputs = [$('#iosInput').value.trim(), $('#playInput').value.trim()].filter(Boolean);
+    if (!inputs.length) throw new Error('Add an App Store or Google Play link');
+    if (!picked.size) throw new Error('Pick at least one country');
+    const created = await api('/apps', { body: { inputs, countries: [...picked] } });
     dlg.close();
     toast(`Added ${created.name}`);
     await loadApps();
-    if (!competitorOf) location.hash = `#/app/${created.id}/keywords`; else render();
-  });
-  $('#appAdd').onclick = (e) => { const v = $('#appInput').value.trim(); if (v) add(v, lockedStore, e.currentTarget); };
-  $('#appInput').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#appAdd').click(); } };
-  $('#appSearch').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#appSearchBtn').click(); } };
-  $('#appSearchBtn').onclick = (e) => busy(e.currentTarget, async () => {
-    const term = $('#appSearch').value.trim();
-    if (!term) return;
-    const store = lockedStore || $('#appStore').value;
-    const results = await api(`/search?store=${store}&country=${country()}&term=${encodeURIComponent(term)}`);
-    const box = $('#appResults');
-    box.hidden = false;
-    box.innerHTML = results.map((r) => `<button type="button" data-id="${esc(r.id)}">${iconImg(r.icon, 'sm')}<div style="flex:1;min-width:0"><div>${esc(r.name)}</div><div class="small muted">${esc(r.developer || '')}</div></div><span class="small muted">${r.ratingCount != null ? fmt(r.ratingCount) : ''}</span></button>`).join('') || '<p class="muted" style="padding:10px">No results</p>';
-    box.querySelectorAll('button[data-id]').forEach((b) => { b.onclick = () => add(b.dataset.id, store, b); });
+    location.hash = appUrl(created.id, 'keywords', created.listings[0].store, created.markets[0]);
   });
   dlg.showModal();
-  $('#appInput').focus();
+  $('#iosInput').focus();
+}
+
+function openAddCompetitor(ctx) {
+  const { app, store: st, country: cc } = ctx;
+  const dlg = $('#modal');
+  const form = $('#modalForm');
+  const stores = app.listings.map((l) => l.store);
+  const add = (input, s, btn) => busy(btn, async () => {
+    const c = await api(`/apps/${app.id}/competitors`, { body: { input, store: s } });
+    dlg.close();
+    toast(`Added ${c.name}. It's tracked in all ${app.markets.length} countr${app.markets.length === 1 ? 'y' : 'ies'}.`);
+    if (c.store !== st) location.hash = appUrl(app.id, 'competitors', c.store, cc); else render();
+  });
+  const search = searchBlock([st, ...stores.filter((s) => s !== st)], () => cc, (id, s, b) => add(id, s, b));
+  form.innerHTML = `
+    <h2>Add a competitor to ${esc(app.name)}</h2>
+    <div><label for="compInput">Store link, App Store ID or Play package name</label>
+      <div class="row" style="margin-top:4px"><input type="text" id="compInput" placeholder="${st === 'ios' ? 'https://apps.apple.com/us/app/…/id123456789' : 'https://play.google.com/store/apps/details?id=…'}" style="flex:1">
+      <button class="btn primary" id="compAdd" type="button">Add</button></div>
+      <div class="small muted" style="margin-top:4px">Competitors belong to one platform and are compared in every country you track.</div></div>
+    ${search.html}
+    <div class="row"><span class="spacer"></span><button class="btn ghost" value="cancel">Close</button></div>`;
+  $('#compAdd').onclick = (e) => { const v = $('#compInput').value.trim(); if (v) add(v, null, e.currentTarget); };
+  $('#compInput').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#compAdd').click(); } };
+  search.wire();
+  dlg.showModal();
+  $('#compInput').focus();
 }
 
 // ---- boot --------------------------------------------------------------------------

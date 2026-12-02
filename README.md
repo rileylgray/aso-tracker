@@ -1,14 +1,42 @@
 # ASO Tracker
 
-A self-hosted App Store Optimization dashboard you run on your own machine. Track keyword rankings on the
-**Apple App Store** and **Google Play**, watch competitors, collect reviews, and use **your own Claude** for
-keyword ideas, metadata rewrites and review analysis.
+A self-hosted App Store Optimization dashboard that runs on your own computer. It tracks keyword rankings
+for **as many apps as you like**, on **both the Apple App Store and Google Play**, in **any number of
+countries**, alongside your **competitors**. It also connects to **your own Claude** for keyword ideas,
+metadata rewrites and review analysis.
 
 There are no accounts, no paid data APIs and no usage limits. Everything is stored in one SQLite file on your machine.
 
-## Quick start
+---
 
-Requires **Node.js 22.13 or newer** (`node -v`).
+## Contents
+
+1. [Requirements](#1-requirements)
+2. [Install and run](#2-install-and-run)
+3. [First-time walkthrough](#3-first-time-walkthrough)
+4. [How apps, platforms, countries, keywords and competitors fit together](#4-how-it-fits-together)
+5. [Connect your Claude](#5-connect-your-claude)
+6. [Use your data from Claude Code / Claude Desktop (MCP)](#6-use-your-data-from-claude-code--claude-desktop-mcp)
+7. [Keeping data up to date](#7-keeping-data-up-to-date)
+8. [Configuration](#8-configuration)
+9. [Updating, backups and resetting](#9-updating-backups-and-resetting)
+10. [Troubleshooting](#10-troubleshooting)
+11. [Where the data comes from](#11-where-the-data-comes-from)
+
+---
+
+## 1. Requirements
+
+- **Node.js 22.13 or newer.** Check with `node -v`.
+  - macOS: `brew install node`, or the installer from [nodejs.org](https://nodejs.org)
+  - Windows: the LTS installer from [nodejs.org](https://nodejs.org)
+  - Linux: [nodejs.org/en/download](https://nodejs.org/en/download) (or `nvm install --lts`)
+- **git** (to clone the repo). You can also download the ZIP from GitHub instead.
+- Optional: **[Claude Code](https://claude.com/claude-code)** logged in, or an **Anthropic API key**, for the Claude features.
+
+There's nothing to compile, no database server to install, and no other services.
+
+## 2. Install and run
 
 ```bash
 git clone https://github.com/rileylgray/aso-tracker.git
@@ -17,112 +45,221 @@ npm install
 npm start
 ```
 
-Open **http://localhost:4321**, click **+ Add**, and paste an App Store or Google Play link. Then add some keywords.
+You'll see:
 
-## What it does
+```
+  ASO Tracker running at http://127.0.0.1:4321
+  Claude: cli · Claude Code default
+  Auto-refresh: every 24h while running
+```
 
-| | |
+(If you haven't created a `.env` file, Node also prints `.env not found. Continuing without it.` That's expected; a `.env` is optional.)
+
+Open **http://localhost:4321** in your browser. Stop the server with `Ctrl+C`. Your data stays in
+`data/aso-tracker.db`, so everything is still there the next time you run `npm start`.
+
+> Using a different port: `PORT=5000 npm start` (macOS/Linux) or `set PORT=5000 && npm start` (Windows cmd).
+> To keep settings permanently, see [Configuration](#8-configuration).
+
+## 3. First-time walkthrough
+
+1. **Add your app.** Click **+ Add** (top left).
+   - Paste your **App Store link** (e.g. `https://apps.apple.com/us/app/my-app/id123456789`) and/or your
+     **Google Play link** (e.g. `https://play.google.com/store/apps/details?id=com.example.app`). If the app is
+     on both stores, add both so they're grouped as one app. A bare App Store ID or Play package name also works,
+     or use **search by name**.
+   - Pick the **countries** to track (US is preselected; add as many as you like).
+   - Click **Add app**.
+2. **Add keywords.** In the **Keywords** tab, type terms separated by commas or new lines and click **Track**.
+   If the app has several countries, choose whether the terms go into the current country only or all of them.
+   Each keyword is checked right away on every platform.
+3. **Switch platform and country** with the two switchers under the app name (*App Store | Google Play* and
+   *🇺🇸 US | 🇬🇧 GB | …*). Every tab follows that selection. The **All platforms & countries** grid at the bottom
+   of the Keywords tab shows every rank side by side.
+4. **Add competitors.** In the **Competitors** tab, click **+ Add competitor** and paste a link or search. A
+   competitor belongs to one platform and is compared in every country you track. You'll then see who outranks
+   you on each keyword.
+5. **Add another country or platform later** from the **Settings** tab (or the **+ Country** / **+ Google Play**
+   shortcuts). When adding a country you can copy the keywords from an existing one.
+6. **Add more apps.** Click **+ Add** again. The **Overview** page (click *ASO Tracker* top left) lists every
+   app × platform × country with top-10 counts and 7-day movement.
+7. **Try Claude.** In the **Claude** tab: *Suggest keywords*, *Optimise metadata*, *Analyse reviews*, or ask
+   anything. See [Connect your Claude](#5-connect-your-claude).
+
+## 4. How it fits together
+
+```
+App  (e.g. "Couple Games")
+├── Platforms     App Store listing and/or Google Play listing
+├── Countries     us, gb, de, …  (each has its own keywords, ranks, ratings, reviews)
+├── Keywords      belong to one country; ranked on every platform
+│                 → one rank history per keyword × platform
+└── Competitors   belong to one platform; tracked in every country
+                  → their rank is recorded on each of your keyword checks
+```
+
+| What | Per |
 |---|---|
-| **Keyword ranks** | Your position in App Store search (up to 200 results) and Play search (up to 250), per country, checked daily, with charts and 1-day / 7-day change. |
-| **Popularity & difficulty** | Popularity (0-100) is estimated from store autocomplete: the fewer letters needed before the store suggests the term, the more it's searched. Difficulty (0-100) comes from how many ratings the current top 10 have. Both are heuristics, like every third-party ASO tool. |
-| **Top 10 per keyword** | See exactly who you're up against for each term. |
-| **Competitors** | Track competitor apps, compare ratings and metadata, and see which competitor outranks you on each keyword. |
-| **Metadata history** | Every refresh snapshots the listing, so title, subtitle and version changes (yours and competitors') are logged, and rating growth is charted. |
-| **Reviews** | Recent reviews are pulled and stored on each refresh, so your review archive grows over time. |
-| **Keyword ideas** | Suggestions from store autocomplete and competitor titles, no AI needed. |
-| **Claude** | Suggest keywords (one click to track), rewrite title/subtitle/keyword field, analyse reviews, or ask any question about your data. |
-| **Claude Code / Desktop (MCP)** | Chat with Claude about your ASO data, and let it add keywords or run refreshes. |
+| Keyword rank, rank history, top 10, difficulty | keyword (country) × platform |
+| Popularity estimate | keyword (country) × platform |
+| Rating, rating count, version, title, subtitle | platform × country |
+| Reviews | platform × country (filterable to "all countries") |
+| Competitor metadata and ranks | competitor (platform) × country |
 
-## Connecting your Claude
+**Metrics**
 
-The tracker picks whichever of these it finds. No key is ever stored in this repo.
+- **Rank:** position in store search. Checks the top 200 results on iOS and 250 on Google Play; `–` means not found.
+- **Δ / 7d:** change since the previous check / since 7 days ago. `new` = entered the results, `out` = dropped out.
+- **Popularity (0–100):** an estimate based on store autocomplete. The fewer letters you have to type before the
+  store suggests the term, the more it's searched. It's recalculated weekly, or on demand with *estimate*.
+- **Difficulty (0–100):** how entrenched the current top 10 are, based mainly on their rating counts.
 
-**Option A: your Claude subscription (no API key).** Install [Claude Code](https://claude.com/claude-code) and run
-`claude` once to log in. The tracker calls the `claude` CLI in headless mode, so usage counts against your
-existing Pro/Max plan.
+Popularity and difficulty are heuristics, as in every third-party ASO tool. Use them to compare keywords, not as
+absolute numbers.
 
-**Option B: Anthropic API key (pay as you go).** Create `.env` (it's git-ignored) with:
+## 5. Connect your Claude
+
+The tracker picks whichever of these it finds. No key is ever stored in the repo.
+
+**Option A: your Claude subscription, no API key (recommended).**
+Install [Claude Code](https://claude.com/claude-code) and run `claude` once in a terminal to log in. The
+tracker calls the `claude` CLI in headless mode, so usage comes out of your existing Claude plan.
+
+**Option B: Anthropic API key (pay as you go).**
+Create a file called `.env` in the project folder (it's git-ignored) containing:
 
 ```bash
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-The top bar shows which connection is active. To force one, set `ASO_AI_PROVIDER=api` or `cli`. See
-[.env.example](.env.example) for the model and other options.
+Restart `npm start`. The top bar shows which connection is active (*Claude: Claude Code* or *Claude: API*).
+To force one, set `ASO_AI_PROVIDER=api` or `cli`.
 
-### Use the data from Claude Code or Claude Desktop (MCP)
+Claude always works on the **platform and country you have selected**. It sees that listing's metadata,
+keywords with ranks/popularity/difficulty, competitors and recent reviews, and writes keyword suggestions in that
+country's language.
 
-The repo includes an MCP server (`src/mcp.js`) with tools like `list_apps`, `get_app_overview`,
-`keyword_rank_history`, `search_store`, `add_keywords`, `keyword_ideas` and `refresh`.
+## 6. Use your data from Claude Code / Claude Desktop (MCP)
 
-- **Claude Code:** run `claude` inside this folder. It picks up `.mcp.json` automatically (approve it once).
-  Then ask things like *"Which of my keywords dropped this week and why?"* or *"Find 10 long-tail keywords where
-  the top 10 apps have under 1,000 ratings and start tracking them."*
-- **Claude Desktop:** add this to `claude_desktop_config.json` (Settings → Developer → Edit Config), using your
-  real path:
+The repo includes an MCP server (`src/mcp.js`) so Claude can query and manage your tracker directly. Its tools
+are: `list_apps`, `overview`, `get_app_overview`, `keyword_rank_history`, `search_store`, `add_keywords`,
+`remove_keyword`, `add_app`, `add_platform`, `add_country`, `add_competitor`, `keyword_ideas` and `refresh`.
 
-  ```json
-  {
-    "mcpServers": {
-      "aso-tracker": {
-        "command": "node",
-        "args": ["--disable-warning=ExperimentalWarning", "/absolute/path/to/aso-tracker/src/mcp.js"]
-      }
+**Claude Code:** run `claude` inside the `aso-tracker` folder. It picks up `.mcp.json` automatically
+(approve it once). Then ask things like:
+
+- *"Which of my keywords dropped this week, on which platform and country?"*
+- *"Compare my iOS and Android ranks for 'couple games' in the US and UK."*
+- *"Find 10 long-tail keywords for Germany where the top 10 apps have under 1,000 ratings, and track them."*
+- *"Start tracking my app in Canada and copy the US keywords."*
+
+**Claude Desktop:** Settings → Developer → Edit Config, and add (use your real path):
+
+```json
+{
+  "mcpServers": {
+    "aso-tracker": {
+      "command": "node",
+      "args": ["--disable-warning=ExperimentalWarning", "/absolute/path/to/aso-tracker/src/mcp.js"]
     }
   }
-  ```
-
-## Keeping it up to date
-
-While `npm start` is running it refreshes everything every 24 hours (and catches up on launch if a refresh is
-overdue). You can also click **Refresh all**.
-
-If you don't want to leave it running, schedule the CLI instead:
-
-```bash
-npm run refresh     # refresh every app, keyword and review, then exit
-npm run report      # print ranks and 7-day changes in the terminal
+}
 ```
 
-- **macOS / Linux (cron):** `crontab -e` → `15 6 * * * cd /path/to/aso-tracker && /usr/local/bin/npm run refresh >> data/refresh.log 2>&1`
-- **Windows:** Task Scheduler → daily task running `npm run refresh` with "Start in" set to this folder.
+Restart Claude Desktop. The MCP server reads the same `data/aso-tracker.db`, so it works whether or not
+`npm start` is running.
 
-Rankings fluctuate during the day, so checking at the same time each day gives the cleanest trend lines.
+## 7. Keeping data up to date
 
-## Where the data comes from
+- **While `npm start` is running** it refreshes everything every 24 hours, and on launch if a refresh is overdue.
+  You can also click **Refresh all** (top right) or **Refresh** on one app.
+- **Not leaving it running?** Schedule the CLI instead:
+
+  ```bash
+  npm run refresh     # refresh every app, platform, country, keyword and review, then exit
+  npm run report      # print ranks and 7-day changes in the terminal
+  ```
+
+  - **macOS / Linux (cron):** run `crontab -e` and add
+    `15 6 * * * cd /path/to/aso-tracker && /usr/local/bin/npm run refresh >> data/refresh.log 2>&1`
+    (find your npm path with `which npm`).
+  - **Windows:** open Task Scheduler → *Create Basic Task* → Daily → Action *Start a program*: `npm.cmd`,
+    arguments `run refresh`, *Start in*: your `aso-tracker` folder.
+
+Rankings move during the day, so checking at the same time daily gives the cleanest trend lines.
+
+**How long a refresh takes:** Apple allows roughly 20 requests per minute, so requests are spaced out. Each
+keyword needs one search per platform, plus a weekly popularity estimate (a handful of autocomplete requests).
+Roughly: 30 keywords × 2 platforms × 2 countries takes a few minutes.
+
+## 8. Configuration
+
+Everything works with no configuration. To change something, copy `.env.example` to `.env` and uncomment
+what you need:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | – | Use the Anthropic API for Claude features |
+| `ASO_AI_PROVIDER` | auto | Force `api` or `cli` |
+| `ASO_CLAUDE_MODEL` | `claude-opus-5-5` | Model when using the API |
+| `ASO_CLAUDE_EFFORT` | `medium` | API effort: `low`, `medium` or `high` |
+| `ASO_CLAUDE_CLI_MODEL` | CLI default | Model alias for Claude Code, e.g. `sonnet` or `opus` |
+| `PORT` | `4321` | Web server port |
+| `HOST` | `127.0.0.1` | Set `0.0.0.0` to open it to your LAN (it has no login, so never expose it to the internet) |
+| `ASO_REFRESH_HOURS` | `24` | Auto-refresh interval while running; `0` turns it off |
+| `ASO_DB_PATH` | `data/aso-tracker.db` | Where the database lives |
+| `ASO_REQUEST_GAP_MS` | `1500` | Minimum gap between requests to the same store |
+| `ASO_PLAY_LANG` | per country | Force one Google Play language everywhere (by default DE uses `de`, FR uses `fr`, …) |
+
+## 9. Updating, backups and resetting
+
+- **Update:** `git pull && npm install`, then restart. Your data in `data/` is kept.
+- **Back up:** copy `data/aso-tracker.db` while the server is stopped.
+- **Move to another computer:** copy the `data/` folder across.
+- **Start over:** stop the server and delete the `data/` folder.
+
+`.env` and `data/` are git-ignored, so your keys and tracking data never end up on GitHub.
+
+## 10. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `SyntaxError` / `node:sqlite` not found / `--env-file-if-exists` is not allowed | Your Node is too old. Install Node 22.13+ (`node -v`). |
+| `EADDRINUSE` | Port 4321 is taken. Run with `PORT=5000`, or stop the other process. |
+| "Claude: not connected" | Install Claude Code and run `claude` once to log in, or add `ANTHROPIC_API_KEY` to `.env`, then restart. |
+| Claude Code is installed but not detected | The `claude` command must be on your PATH for the terminal running `npm start`. Or set `ASO_CLAUDE_CLI=/full/path/to/claude` in `.env`. |
+| `403 Forbidden from itunes.apple.com` in the log | Apple's rate limit. The tracker waits and retries automatically. If it keeps happening, raise `ASO_REQUEST_GAP_MS` to `3000`. |
+| A keyword shows `–` everywhere | It isn't in the top 200 (iOS) / 250 (Play) results. Try a more specific long-tail phrase. |
+| Google Play rating shows `–` for a country | Play doesn't show a rating there yet (too few ratings in that country). |
+| Icons don't load | They come from Apple/Google image servers, so they need an internet connection. |
+
+## 11. Where the data comes from
 
 All sources are public and need no credentials:
 
 - **App Store:** Apple's iTunes Search/Lookup API (search order and metadata), the customer-reviews RSS feed,
-  the search-hints (autocomplete) endpoint, and the public app page (for the subtitle).
-- **Google Play:** the [`google-play-scraper`](https://github.com/facundoolano/google-play-scraper) package.
+  the search-hints (autocomplete) endpoint, and the public app page (for the subtitle, which the API doesn't return).
+- **Google Play:** the [`google-play-scraper`](https://github.com/facundoolano/google-play-scraper) package,
+  queried per country in that country's language.
 
-Things to know:
+Good to know:
 
-- iTunes Search API order closely tracks, but isn't guaranteed identical to, what the App Store app shows a
-  given user. That's true of most ASO tools.
-- Apple allows roughly 20 requests per minute, so requests to each store are spaced out (`ASO_REQUEST_GAP_MS`,
-  default 1.5s). A refresh of 50 keywords takes a few minutes.
-- Search volume numbers from Apple Search Ads aren't used (they need an Apple ads account), so popularity is the
-  autocomplete-based estimate described above.
-- Track another country by adding the same app again with a different country.
-
-## Data & privacy
-
-- Everything is in `data/aso.db` (SQLite). Back it up by copying the file; reset by deleting it.
-- The server listens on `127.0.0.1` only. Set `HOST=0.0.0.0` if you want it on your LAN. It has no login, so
-  don't expose it to the internet.
-- `.env` and `data/` are git-ignored, so keys and your tracking data stay off GitHub.
+- The iTunes Search API's order closely tracks, but isn't guaranteed identical to, what the App Store app shows a
+  given person. That's true of most ASO tools.
+- Apple Search Ads search-volume data isn't used (it needs an Apple ads account), so popularity is the
+  autocomplete-based estimate above.
+- The stores only expose recent reviews (Apple: last ~500 per country; Play: newest ~150 per fetch), so your
+  review archive grows the longer the tracker runs.
 
 ## Project layout
 
 ```
-src/server.js      Express API + daily scheduler
-src/tracker.js     ranks, popularity/difficulty, snapshots, reviews, refresh
-src/stores/        App Store + Google Play connectors
-src/ai.js          Claude (API or Claude Code CLI) + ASO prompts
-src/mcp.js         MCP server for Claude Code / Desktop
-src/cli.js         npm run refresh / report
-src/db.js          SQLite schema + queries (node:sqlite, nothing to compile)
-public/            dashboard (vanilla JS, Chart.js)
+src/server.js         Express API + daily auto-refresh
+src/tracker.js        apps / platforms / countries / competitors, rank checks, metrics, refresh
+src/stores/           App Store + Google Play connectors
+src/ai.js             Claude (API or Claude Code CLI) + ASO prompts
+src/mcp.js            MCP server for Claude Code / Desktop
+src/cli.js            npm run refresh / report
+src/db.js             SQLite schema + queries (node:sqlite, nothing to compile)
+public/               dashboard (vanilla JS + Chart.js, no build step)
 ```

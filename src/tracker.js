@@ -1,9 +1,11 @@
-// Core tracking logic: adding apps, checking keyword ranks, snapshots, reviews.
-import { q, db } from './db.js';
+// Core tracking logic: apps, platforms, countries, competitors, keyword ranks,
+// snapshots and reviews.
+import { q, appDetail } from './db.js';
 import * as appstore from './stores/appstore.js';
 import * as playstore from './stores/playstore.js';
 
 const STORES = { ios: appstore, android: playstore };
+export const STORE_NAMES = { ios: 'App Store', android: 'Google Play' };
 export const storeApi = (store) => {
   const s = STORES[store];
   if (!s) throw new Error(`Unknown store "${store}" (use ios or android)`);
@@ -11,11 +13,20 @@ export const storeApi = (store) => {
 };
 
 const log = (...a) => console.error('[tracker]', ...a);
+const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
+
+export function normCountry(c) {
+  const v = String(c || '').trim().toLowerCase();
+  if (!/^[a-z]{2}$/.test(v)) throw fail(`"${c}" isn't a 2-letter country code (e.g. us, gb, de)`);
+  return v;
+}
+const normCountries = (list) => [...new Set((Array.isArray(list) ? list : String(list || '').split(/[\s,]+/)).filter(Boolean).map(normCountry))];
+const normTerm = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
 
 /** Accepts an App Store / Play URL, a numeric iOS id, or an Android package name. */
 export function parseAppInput(input, storeHint) {
   const s = String(input || '').trim();
-  if (!s) throw new Error('Enter an app URL, App Store ID, or Play package name');
+  if (!s) throw fail('Enter an app URL, App Store ID, or Play package name');
   let m = s.match(/apps\.apple\.com\/.*?\/id(\d+)/) || s.match(/itunes\.apple\.com\/.*?\/id(\d+)/);
   if (m) return { store: 'ios', id: m[1] };
   m = s.match(/play\.google\.com\/store\/apps\/details\?(?:.*&)?id=([\w.]+)/);
@@ -23,52 +34,153 @@ export function parseAppInput(input, storeHint) {
   if (/^(id)?\d{6,}$/.test(s)) return { store: 'ios', id: s.replace(/^id/, '') };
   if (/^[a-zA-Z][\w]*(\.[\w]+)+$/.test(s)) return { store: 'android', id: s };
   if (storeHint) return { store: storeHint, id: s };
-  throw new Error(`Couldn't tell which store "${s}" belongs to. Paste the store URL instead.`);
+  throw fail(`Couldn't tell which store "${s}" belongs to. Paste the store URL instead.`);
 }
 
-export async function addApp({ input, store, country = 'us', competitorOf = null }) {
-  const parsed = parseAppInput(input, store);
-  country = (country || 'us').toLowerCase();
-  if (competitorOf) {
-    const parent = q.getApp(competitorOf);
-    if (!parent) throw new Error('Parent app not found');
-    if (parent.store !== parsed.store) throw new Error(`Competitor must be on the same store as the app (${parent.store})`);
-    country = parent.country;
+// ---- apps / platforms / countries ---------------------------------------------
+
+/**
+ * Create an app from one or more store links (e.g. its App Store and Play
+ * listings) and the countries to track it in.
+ */
+export async function createApp({ inputs, countries = ['us'], name }) {
+  const list = (Array.isArray(inputs) ? inputs : String(inputs || '').split(/[\s,]+/)).map((s) => s.trim()).filter(Boolean);
+  if (!list.length) throw fail('Paste at least one App Store or Google Play link');
+  const parsed = list.map((i) => parseAppInput(i));
+  const stores = parsed.map((p) => p.store);
+  if (new Set(stores).size !== stores.length) throw fail('Add one link per store: one App Store and/or one Google Play listing');
+  const markets = normCountries(countries);
+  if (!markets.length) markets.push('us');
+
+  // Look everything up before writing, so a bad link doesn't leave a half-made app.
+  const infos = [];
+  for (const p of parsed) infos.push({ store: p.store, ...(await storeApi(p.store).lookup(p.id, markets[0])) });
+
+  const appId = q.insertApp(name?.trim() || infos[0].name, infos[0].icon);
+  for (const c of markets) q.insertMarket(appId, c);
+  for (const info of infos) {
+    const listingId = q.insertListing(appId, info);
+    q.insertSnapshot({ listingId, country: markets[0] }, info.snapshot);
   }
-  const existing = q.findApp(parsed.store, parsed.id, country, competitorOf);
-  if (existing) return existing;
-
-  const info = await storeApi(parsed.store).lookup(parsed.id, country);
-  const existing2 = q.findApp(parsed.store, info.store_id, country, competitorOf);
-  if (existing2) return existing2;
-
-  const { lastInsertRowid } = q.insertApp({ ...info, store: parsed.store, country, competitor_of: competitorOf });
-  const id = Number(lastInsertRowid);
-  q.insertSnapshot(id, info.snapshot);
-  if (!competitorOf) await refreshReviews(id).catch((e) => log('reviews failed', e.message));
-  return q.getApp(id);
+  // Remaining countries + reviews in the background-ish (awaited, but errors don't fail the create).
+  await syncListingsMeta(appId, { skipFirst: true }).catch((e) => log('snapshot', e.message));
+  for (const l of q.listings(appId)) {
+    for (const c of markets) await refreshReviews(l.id, c).catch((e) => log('reviews', e.message));
+  }
+  return appDetail(appId);
 }
 
-export async function snapshotApp(appId) {
+/** Add the app's listing on another platform. */
+export async function addListing(appId, input) {
   const app = q.getApp(appId);
-  const info = await storeApi(app.store).lookup(app.store_id, app.country);
-  q.updateAppInfo(appId, info);
-  q.insertSnapshot(appId, info.snapshot);
+  if (!app) throw fail('App not found', 404);
+  const p = parseAppInput(input);
+  if (q.listingFor(appId, p.store)) throw fail(`${app.name} already has a ${STORE_NAMES[p.store]} listing. Remove it first to replace it.`);
+  const markets = q.markets(appId);
+  const info = await storeApi(p.store).lookup(p.id, markets[0] || 'us');
+  const listingId = q.insertListing(appId, { store: p.store, ...info });
+  for (const c of markets) {
+    await snapshotListing(listingId, c).catch((e) => log('snapshot', e.message));
+    await refreshReviews(listingId, c).catch((e) => log('reviews', e.message));
+  }
+  for (const k of q.keywordsByApp(appId)) await checkKeyword(k.id, { listingIds: [listingId] }).catch((e) => log('rank', e.message));
+  return appDetail(appId);
+}
+
+export function removeListing(appId, store) {
+  const l = q.listingFor(appId, store);
+  if (!l) throw fail('No such listing', 404);
+  if (q.listings(appId).length === 1) throw fail('An app needs at least one platform. Delete the app instead.');
+  q.deleteListing(l.id);
+  return appDetail(appId);
+}
+
+/** Start tracking the app in another country; optionally copy keywords from an existing one. */
+export async function addMarket(appId, country, { copyKeywordsFrom } = {}) {
+  const app = q.getApp(appId);
+  if (!app) throw fail('App not found', 404);
+  const c = normCountry(country);
+  if (q.markets(appId).includes(c)) throw fail(`Already tracking ${c.toUpperCase()}`);
+  q.insertMarket(appId, c);
+  for (const l of q.listings(appId)) {
+    await snapshotListing(l.id, c).catch((e) => log('snapshot', e.message));
+    await refreshReviews(l.id, c).catch((e) => log('reviews', e.message));
+  }
+  for (const comp of q.competitors(appId)) await snapshotCompetitor(comp.id, c).catch((e) => log('snapshot', e.message));
+  if (copyKeywordsFrom) {
+    const terms = q.keywordsByApp(appId).filter((k) => k.country === normCountry(copyKeywordsFrom)).map((k) => k.term);
+    await addKeywords(appId, terms, [c]);
+  }
+  return appDetail(appId);
+}
+
+export function removeMarket(appId, country) {
+  const markets = q.markets(appId);
+  const c = normCountry(country);
+  if (!markets.includes(c)) throw fail('Not tracking that country', 404);
+  if (markets.length === 1) throw fail('An app needs at least one country. Delete the app instead.');
+  q.deleteMarket(appId, c);
+  return appDetail(appId);
+}
+
+// ---- competitors ------------------------------------------------------------------
+
+export async function addCompetitor(appId, { input, store }) {
+  const app = q.getApp(appId);
+  if (!app) throw fail('App not found', 404);
+  const p = parseAppInput(input, store);
+  if (!q.listingFor(appId, p.store)) throw fail(`${app.name} has no ${STORE_NAMES[p.store]} listing, so a ${STORE_NAMES[p.store]} competitor can't be compared. Add that platform first.`);
+  if (q.listingFor(appId, p.store).store_id === p.id) throw fail("That's your own app");
+  const existing = q.findCompetitor(appId, p.store, p.id);
+  if (existing) return existing;
+  const markets = q.markets(appId);
+  const info = await storeApi(p.store).lookup(p.id, markets[0] || 'us');
+  const id = q.insertCompetitor(appId, { store: p.store, ...info });
+  q.insertSnapshot({ competitorId: id, country: markets[0] }, info.snapshot);
+  for (const c of markets.slice(1)) await snapshotCompetitor(id, c).catch((e) => log('snapshot', e.message));
+  return q.getCompetitor(id);
+}
+
+// ---- snapshots + reviews -------------------------------------------------------
+
+export async function snapshotListing(listingId, country) {
+  const l = q.getListing(listingId);
+  const info = await storeApi(l.store).lookup(l.store_id, country);
+  q.updateListing(listingId, info);
+  q.insertSnapshot({ listingId, country }, info.snapshot);
   return info.snapshot;
 }
 
-export async function refreshReviews(appId) {
-  const app = q.getApp(appId);
-  const list = await storeApi(app.store).reviews(app.store_id, app.country);
+export async function snapshotCompetitor(competitorId, country) {
+  const c = q.getCompetitor(competitorId);
+  const info = await storeApi(c.store).lookup(c.store_id, country);
+  q.updateCompetitor(competitorId, info);
+  q.insertSnapshot({ competitorId, country }, info.snapshot);
+  return info.snapshot;
+}
+
+async function syncListingsMeta(appId, { skipFirst = false } = {}) {
+  const markets = q.markets(appId);
+  for (const l of q.listings(appId)) {
+    for (const [i, c] of markets.entries()) {
+      if (skipFirst && i === 0) continue;
+      await snapshotListing(l.id, c);
+    }
+  }
+}
+
+export async function refreshReviews(listingId, country) {
+  const l = q.getListing(listingId);
+  const list = await storeApi(l.store).reviews(l.store_id, country);
   let added = 0;
   for (const r of list) {
     if (!r.review_id) continue;
-    added += Number(q.insertReview(appId, r).changes);
+    added += Number(q.insertReview(listingId, country, r).changes);
   }
   return { fetched: list.length, added };
 }
 
-// ---- keyword metrics ---------------------------------------------------------
+// ---- keyword metrics --------------------------------------------------------------
 
 // Play search results lack rating counts, so we look them up (cached) for the top 10.
 const playRatingCache = new Map();
@@ -91,39 +203,47 @@ function difficultyScore(top) {
   const vol = top.map((a) => Math.min(1, Math.log10((a.ratingCount || 0) + 1) / 5));
   const qual = top.map((a) => (a.rating ? a.rating / 5 : 0.6));
   const avg = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
-  // Fewer than 10 results means a thin market — scale down.
-  const fill = Math.min(1, top.length / 10);
+  const fill = Math.min(1, top.length / 10); // fewer than 10 results = thin market
   return Math.round((avg(vol) * 75 + avg(qual) * 25) * fill);
 }
 
-export async function checkKeyword(keywordId) {
+/** Check a keyword's rank on each of the app's listings (or just `listingIds`). */
+export async function checkKeyword(keywordId, { listingIds } = {}) {
   const kw = q.getKeyword(keywordId);
-  const app = q.getApp(kw.app_id);
-  const api = storeApi(app.store);
-  const results = await api.search(kw.term, app.country);
-
-  const rankOf = (storeId) => {
-    const i = results.findIndex((r) => r.id === storeId);
-    return i === -1 ? null : i + 1;
-  };
-
-  const top = results.slice(0, 10);
-  if (app.store === 'android') {
-    for (const a of top) Object.assign(a, await playRatingCount(a.id, app.country));
+  if (!kw) throw fail('Keyword not found', 404);
+  const out = {};
+  const errors = [];
+  for (const l of q.listings(kw.app_id)) {
+    if (listingIds && !listingIds.includes(l.id)) continue;
+    let results;
+    try {
+      results = await storeApi(l.store).search(kw.term, kw.country);
+    } catch (e) {
+      errors.push(`${STORE_NAMES[l.store]}: ${e.message}`);
+      continue;
+    }
+    const rankOf = (storeId) => {
+      const i = results.findIndex((r) => r.id === storeId);
+      return i === -1 ? null : i + 1;
+    };
+    const top = results.slice(0, 10);
+    if (l.store === 'android') {
+      for (const a of top) Object.assign(a, await playRatingCount(a.id, kw.country));
+    }
+    const competitor_ranks = {};
+    for (const c of q.competitors(kw.app_id, l.store)) competitor_ranks[c.id] = rankOf(c.store_id);
+    const row = {
+      rank: rankOf(l.store_id),
+      checked_depth: results.length,
+      difficulty: difficultyScore(top),
+      top_apps: top.map(({ id, name, developer, icon, rating, ratingCount }) => ({ id, name, developer, icon, rating, ratingCount })),
+      competitor_ranks,
+    };
+    q.insertRanking(keywordId, l.id, row);
+    out[l.store] = row;
   }
-
-  const competitor_ranks = {};
-  for (const c of q.competitors(app.id)) competitor_ranks[c.id] = rankOf(c.store_id);
-
-  const row = {
-    rank: rankOf(app.store_id),
-    checked_depth: results.length,
-    difficulty: difficultyScore(top),
-    top_apps: top.map(({ id, name, developer, icon, rating, ratingCount }) => ({ id, name, developer, icon, rating, ratingCount })),
-    competitor_ranks,
-  };
-  q.insertRanking(keywordId, row);
-  return row;
+  if (errors.length) throw fail(`Rank check for "${kw.term}" (${kw.country.toUpperCase()}) failed on ${errors.join('; ')}`);
+  return out;
 }
 
 /**
@@ -131,16 +251,16 @@ export async function checkKeyword(keywordId) {
  * need to type before the store suggests this exact term, the more people
  * search it. Costs up to ~len(term) requests, so it's run on demand / weekly.
  */
-export async function estimatePopularity(keywordId) {
+export async function estimatePopularity(keywordId, store) {
   const kw = q.getKeyword(keywordId);
-  const app = q.getApp(kw.app_id);
-  const api = storeApi(app.store);
-  const term = kw.term.toLowerCase().trim();
+  if (!kw) throw fail('Keyword not found', 404);
+  const api = storeApi(store);
+  const term = kw.term;
   let score = 0;
   for (let i = Math.min(2, term.length); i <= term.length; i++) {
     const prefix = term.slice(0, i);
     if (prefix.endsWith(' ')) continue;
-    const sugg = (await api.suggest(prefix, app.country).catch(() => [])).map((s) => s.toLowerCase().trim());
+    const sugg = (await api.suggest(prefix, kw.country).catch(() => [])).map((s) => normTerm(s));
     const pos = sugg.indexOf(term);
     if (pos !== -1) {
       const typedFraction = (i - 1) / Math.max(1, term.length - 1); // 0 = after 1-2 chars, 1 = full term
@@ -148,19 +268,23 @@ export async function estimatePopularity(keywordId) {
       break;
     }
   }
-  // Not suggested even when fully typed → very low search volume.
-  if (!score) score = 5;
-  q.setPopularity(keywordId, score);
+  if (!score) score = 5; // not suggested even when fully typed → very low search volume
+  q.setPopularity(keywordId, store, score);
   return score;
 }
 
-export async function addKeywords(appId, terms, { check = true } = {}) {
+/** Track terms in one or more countries (default: all of the app's countries). */
+export async function addKeywords(appId, terms, countries, { check = true } = {}) {
+  const markets = q.markets(appId);
+  const targets = countries?.length ? normCountries(countries) : markets;
+  for (const c of targets) if (!markets.includes(c)) throw fail(`${c.toUpperCase()} isn't one of this app's countries. Add the country first.`);
+  const list = (Array.isArray(terms) ? terms : String(terms || '').split(/[\n,]/)).map(normTerm).filter(Boolean);
   const added = [];
-  for (const raw of terms) {
-    const term = raw.toLowerCase().replace(/\s+/g, ' ').trim();
-    if (!term) continue;
-    const r = q.insertKeyword(appId, term);
-    if (r.changes) added.push(Number(r.lastInsertRowid));
+  for (const c of targets) {
+    for (const t of list) {
+      const r = q.insertKeyword(appId, c, t);
+      if (r.changes) added.push(Number(r.lastInsertRowid));
+    }
   }
   if (check) {
     for (const id of added) await checkKeyword(id).catch((e) => log('rank check failed', e.message));
@@ -169,25 +293,23 @@ export async function addKeywords(appId, terms, { check = true } = {}) {
 }
 
 /** Non-AI keyword ideas: store autocomplete for tracked terms + words competitors use. */
-export async function keywordIdeas(appId) {
-  const app = q.getApp(appId);
-  const api = storeApi(app.store);
-  const tracked = new Set(q.keywords(appId).map((k) => k.term));
+export async function keywordIdeas(appId, store, country) {
+  const api = storeApi(store);
+  const tracked = new Set(q.keywordsByApp(appId).filter((k) => k.country === country).map((k) => k.term));
   const ideas = new Map();
   const bump = (term, source) => {
-    term = term.toLowerCase().replace(/\s+/g, ' ').trim();
+    term = normTerm(term);
     if (!term || tracked.has(term) || term.length < 3) return;
     const cur = ideas.get(term) || { term, score: 0, sources: new Set() };
     cur.score++;
     cur.sources.add(source);
     ideas.set(term, cur);
   };
-
   for (const k of [...tracked].slice(0, 15)) {
-    for (const s of await api.suggest(k, app.country).catch(() => [])) bump(s, 'autocomplete');
+    for (const s of await api.suggest(k, country).catch(() => [])) bump(s, 'autocomplete');
   }
   const stop = new Set('the a an and or for of to in on with by your my you app apps free best new top pro & - : – | game games'.split(' '));
-  const titles = q.competitors(appId).flatMap((c) => [c.title || c.name, c.subtitle]).filter(Boolean);
+  const titles = q.competitors(appId, store, country).flatMap((c) => [c.title || c.name, c.subtitle]).filter(Boolean);
   for (const t of titles) {
     const words = t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
     for (let n = 1; n <= 3; n++) {
@@ -204,7 +326,35 @@ export async function keywordIdeas(appId) {
     .slice(0, 60);
 }
 
-// ---- refresh ----------------------------------------------------------------
+// ---- overview -------------------------------------------------------------------
+
+/** One row per app × platform × country with rank counts and 7-day movement. */
+export function overview() {
+  const rows = [];
+  for (const a of q.apps()) {
+    const markets = q.markets(a.id);
+    for (const l of q.listings(a.id)) {
+      for (const c of markets) {
+        const kws = q.keywords(a.id, c, l.id, l.store);
+        const snap = q.latestListingSnapshot(l.id, c);
+        const moved = (k) => (k.rank_7d_at ? (k.rank_7d ?? 999) - (k.rank ?? 999) : 0);
+        rows.push({
+          app_id: a.id, app_name: a.name, icon: a.icon, store: l.store, country: c,
+          rating: snap?.rating ?? null, rating_count: snap?.rating_count ?? null, last_fetched: snap?.fetched_at ?? null,
+          keywords: kws.length,
+          top10: kws.filter((k) => k.rank && k.rank <= 10).length,
+          top50: kws.filter((k) => k.rank && k.rank <= 50).length,
+          up: kws.filter((k) => moved(k) > 0).length,
+          down: kws.filter((k) => moved(k) < 0).length,
+          movers: kws.filter((k) => moved(k)).map((k) => ({ term: k.term, rank: k.rank, rank_7d: k.rank_7d, delta: moved(k) })),
+        });
+      }
+    }
+  }
+  return rows;
+}
+
+// ---- refresh ------------------------------------------------------------------
 
 let running = null;
 export const refreshStatus = () => ({
@@ -214,27 +364,39 @@ export const refreshStatus = () => ({
   last_error: q.getMeta('last_refresh_error') || null,
 });
 
+const staleDays = (iso, days) => !iso || Date.now() - Date.parse(iso.replace(' ', 'T') + 'Z') > days * 86400e3;
+
 export function refreshAll({ onlyAppId } = {}) {
   if (running) return running.promise;
   const state = { progress: 'starting' };
   state.promise = (async () => {
     const errors = [];
-    const apps = q.listApps().filter((a) => !onlyAppId || a.id === Number(onlyAppId));
+    const apps = q.apps().filter((a) => !onlyAppId || a.id === Number(onlyAppId));
     for (const app of apps) {
-      const label = app.name || app.store_id;
+      const markets = q.markets(app.id);
+      const listings = q.listings(app.id);
       const step = async (what, fn) => {
-        state.progress = `${label}: ${what}`;
-        try { await fn(); } catch (e) { errors.push(`${label} ${what}: ${e.message}`); log(label, what, e.message); }
+        state.progress = `${app.name}: ${what}`;
+        try { await fn(); } catch (e) { errors.push(`${app.name} ${what}: ${e.message}`); log(app.name, what, e.message); }
       };
-      await step('metadata', () => snapshotApp(app.id));
-      for (const c of q.competitors(app.id)) await step(`competitor ${c.name}`, () => snapshotApp(c.id));
-      for (const k of q.keywords(app.id)) await step(`"${k.term}"`, () => checkKeyword(k.id));
-      // Popularity changes slowly: recompute weekly.
-      for (const k of q.keywords(app.id)) {
-        const stale = !k.popularity_at || Date.now() - Date.parse(k.popularity_at.replace(' ', 'T') + 'Z') > 7 * 86400e3;
-        if (stale) await step(`popularity "${k.term}"`, () => estimatePopularity(k.id));
+      for (const l of listings) {
+        for (const c of markets) await step(`${STORE_NAMES[l.store]} ${c.toUpperCase()} metadata`, () => snapshotListing(l.id, c));
       }
-      await step('reviews', () => refreshReviews(app.id));
+      for (const comp of q.competitors(app.id)) {
+        for (const c of markets) await step(`competitor ${comp.name} ${c.toUpperCase()}`, () => snapshotCompetitor(comp.id, c));
+      }
+      for (const k of q.keywordsByApp(app.id)) await step(`"${k.term}" ${k.country.toUpperCase()}`, () => checkKeyword(k.id));
+      // Popularity changes slowly: recompute weekly.
+      for (const k of q.keywordsByApp(app.id)) {
+        for (const l of listings) {
+          if (staleDays(q.getPopularity(k.id, l.store)?.updated_at, 7)) {
+            await step(`popularity "${k.term}" ${k.country.toUpperCase()}`, () => estimatePopularity(k.id, l.store));
+          }
+        }
+      }
+      for (const l of listings) {
+        for (const c of markets) await step(`${STORE_NAMES[l.store]} ${c.toUpperCase()} reviews`, () => refreshReviews(l.id, c));
+      }
     }
     if (!onlyAppId) q.setMeta('last_refresh', new Date().toISOString());
     q.setMeta('last_refresh_error', errors.slice(0, 20).join('\n'));
@@ -249,5 +411,3 @@ export function refreshDue(hours) {
   const last = q.getMeta('last_refresh');
   return !last || Date.now() - Date.parse(last) > hours * 3600e3;
 }
-
-export { db };
