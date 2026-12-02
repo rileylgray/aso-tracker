@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "aso-tracker": {
+      "command": "node",
+      "args": ["--disable-warning=ExperimentalWarning", "src/mcp.js"]
+    }
+  }
+}

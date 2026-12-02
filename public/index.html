@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ASO Tracker</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M8 22l5-6 4 3 7-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/vendor/chart.js/chart.umd.min.js"></script>
+  <script src="/vendor/marked/marked.umd.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">
+      <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><path d="M8 22l5-6 4 3 7-9" stroke="white" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      ASO Tracker
+    </a>
+    <div class="status" id="status"></div>
+    <button class="btn" id="refreshAll">Refresh all</button>
+  </header>
+  <div class="layout">
+    <nav class="sidebar">
+      <div class="sidebar-head">
+        <span>My apps</span>
+        <button class="btn small primary" id="addAppBtn">+ Add</button>
+      </div>
+      <ul id="appList" class="app-list"></ul>
+    </nav>
+    <main id="main"></main>
+  </div>
+
+  <dialog id="modal">
+    <form method="dialog" class="modal-inner" id="modalForm"></form>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
