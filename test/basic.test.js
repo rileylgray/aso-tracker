@@ -131,3 +131,21 @@ test('listing rules: keyword field cleanup and checks', async () => {
 
   assert.ok(fitText('One sentence here. Two sentence here. Three.', 30).length <= 30);
 });
+
+test('difficulty is relative to your own app', () => {
+  const { difficultyScore } = tracker;
+  const top = (ratingCount, rating = 4.5, n = 10) => Array.from({ length: n }, () => ({ ratingCount, rating }));
+  const me = (ratingCount, rating = 4.5) => ({ ratingCount, rating });
+
+  assert.equal(difficultyScore(top(1000), me(1000)), 50); // evenly matched
+  assert.equal(difficultyScore(top(100000), me(1000)), 90); // they have 100x more ratings
+  assert.equal(difficultyScore(top(9), me(999)), 10); // they have 100x fewer
+  // The same top 10 is harder for a small app than a big one.
+  assert.ok(difficultyScore(top(5000), me(50)) > difficultyScore(top(5000), me(50000)));
+  // Better-rated rivals are a bit harder; a thin market is easier.
+  assert.ok(difficultyScore(top(1000, 4.9), me(1000, 4.0)) > difficultyScore(top(1000, 4.0), me(1000, 4.0)));
+  assert.equal(difficultyScore(top(1000, 4.5, 5), me(1000)), 25);
+  assert.equal(difficultyScore([], me(1000)), 0);
+  // No rating count for your listing yet: absolute market strength.
+  assert.equal(difficultyScore(top(99999, 5)), 100);
+});

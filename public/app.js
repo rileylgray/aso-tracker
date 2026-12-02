@@ -285,7 +285,7 @@ async function tabKeywords(el, ctx) {
         <table><thead><tr>
           ${th('term', 'Keyword')}${th('rank', 'Rank')}<th title="Change since previous check / since 7 days ago">Δ / 7d</th>
           ${th('popularity', 'Pop.', 'Estimated search popularity (0-100) from store autocomplete')}
-          ${th('difficulty', 'Diff.', 'How hard it is to rank: strength of the current top 10 (0-100)')}
+          ${th('difficulty', 'Diff.', 'How hard it is for your app to rank: the current top 10 compared with your app’s ratings (0-100)')}
           ${comps.length ? '<th title="Best-ranked competitor on this platform">Comp. best</th>' : ''}<th></th>
         </tr></thead>
         <tbody>${sorted.map((k) => {

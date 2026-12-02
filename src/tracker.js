@@ -193,18 +193,33 @@ async function playRatingCount(appId, country) {
   return value;
 }
 
+const avg = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
+const clamp01 = (x) => Math.min(1, Math.max(0, x));
+const logRatings = (n) => Math.log10((n || 0) + 1);
+
 /**
- * Difficulty (0-100): how entrenched the top 10 results are. Mostly driven by
- * rating volume (log scale; ~100k ratings ≈ maxed out) plus average rating.
- * A heuristic, not a store-provided number.
+ * Difficulty (0-100): how hard it is for *your* app to break into the top 10.
+ * Each top-10 app (other than yours) is compared with your listing in that
+ * country: rating volume on a log scale (same count ≈ 50, 10× more ≈ 75,
+ * 100× more = 100, 10× fewer ≈ 25), plus a smaller star-rating term. Fewer than
+ * 10 results means a thin market and scales the score down.
+ *
+ * Without your own rating count (no snapshot yet) it falls back to absolute
+ * market strength: ~100k ratings ≈ maxed out. A heuristic, not store data.
  */
-function difficultyScore(top) {
+export function difficultyScore(top, own) {
   if (!top.length) return 0;
-  const vol = top.map((a) => Math.min(1, Math.log10((a.ratingCount || 0) + 1) / 5));
-  const qual = top.map((a) => (a.rating ? a.rating / 5 : 0.6));
-  const avg = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
   const fill = Math.min(1, top.length / 10); // fewer than 10 results = thin market
-  return Math.round((avg(vol) * 75 + avg(qual) * 25) * fill);
+  if (own?.ratingCount == null) {
+    const vol = top.map((a) => Math.min(1, logRatings(a.ratingCount) / 5));
+    const qual = top.map((a) => (a.rating ? a.rating / 5 : 0.6));
+    return Math.round((avg(vol) * 75 + avg(qual) * 25) * fill);
+  }
+  const mine = logRatings(own.ratingCount);
+  const vol = top.map((a) => clamp01(0.5 + (logRatings(a.ratingCount) - mine) / 4));
+  const ownRating = own.rating ?? 4;
+  const qual = top.map((a) => clamp01(0.5 + ((a.rating ?? 4) - ownRating) / 2));
+  return Math.round((avg(vol) * 80 + avg(qual) * 20) * fill);
 }
 
 /** Check a keyword's rank on each of the app's listings (or just `listingIds`). */
@@ -232,10 +247,16 @@ export async function checkKeyword(keywordId, { listingIds } = {}) {
     }
     const competitor_ranks = {};
     for (const c of q.competitors(kw.app_id, l.store)) competitor_ranks[c.id] = rankOf(c.store_id);
+    const snap = q.latestListingSnapshot(l.id, kw.country);
+    const own = snap?.rating_count != null ? { ratingCount: snap.rating_count, rating: snap.rating } : null;
+    const rivals = results.filter((r) => r.id !== l.store_id).slice(0, 10);
+    if (l.store === 'android') {
+      for (const a of rivals) if (a.ratingCount == null) Object.assign(a, await playRatingCount(a.id, kw.country));
+    }
     const row = {
       rank: rankOf(l.store_id),
       checked_depth: results.length,
-      difficulty: difficultyScore(top),
+      difficulty: difficultyScore(rivals, own),
       top_apps: top.map(({ id, name, developer, icon, rating, ratingCount }) => ({ id, name, developer, icon, rating, ratingCount })),
       competitor_ranks,
     };
