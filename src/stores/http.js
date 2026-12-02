@@ -2,13 +2,15 @@
 // Apple's ~20 requests/minute limit on the iTunes Search API.
 const lastHit = new Map();
 const GAP_MS = Number(process.env.ASO_REQUEST_GAP_MS || 1500);
+// Apple's autocomplete (search hints) host isn't the rate-limited Search API; 30 requests at 250ms passed fine.
+const HOST_GAP_MS = { 'search.itunes.apple.com': Math.min(GAP_MS, 250) };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function throttle(host) {
   // Reserve the next slot synchronously so concurrent callers queue up.
   const now = Date.now();
-  const next = Math.max(now, (lastHit.get(host) || 0) + GAP_MS);
+  const next = Math.max(now, (lastHit.get(host) || 0) + (HOST_GAP_MS[host] ?? GAP_MS));
   lastHit.set(host, next);
   if (next > now) await sleep(next - now);
 }

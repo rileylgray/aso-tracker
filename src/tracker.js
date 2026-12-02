@@ -292,38 +292,112 @@ export async function addKeywords(appId, terms, countries, { check = true } = {}
   return added;
 }
 
-/** Non-AI keyword ideas: store autocomplete for tracked terms + words competitors use. */
-export async function keywordIdeas(appId, store, country) {
-  const api = storeApi(store);
-  const tracked = new Set(q.keywordsByApp(appId).filter((k) => k.country === country).map((k) => k.term));
-  const ideas = new Map();
-  const bump = (term, source) => {
-    term = normTerm(term);
-    if (!term || tracked.has(term) || term.length < 3) return;
-    const cur = ideas.get(term) || { term, score: 0, sources: new Set() };
-    cur.score++;
-    cur.sources.add(source);
-    ideas.set(term, cur);
-  };
-  for (const k of [...tracked].slice(0, 15)) {
-    for (const s of await api.suggest(k, country).catch(() => [])) bump(s, 'autocomplete');
-  }
-  const stop = new Set('the a an and or for of to in on with by your my you app apps free best new top pro & - : – | game games'.split(' '));
-  const titles = q.competitors(appId, store, country).flatMap((c) => [c.title || c.name, c.subtitle]).filter(Boolean);
-  for (const t of titles) {
-    const words = t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
-    for (let n = 1; n <= 3; n++) {
+// Words that can't start or end a keyword phrase.
+const STOP = new Set(`a an and or but nor the of to in on at by for with from into over as is are be been being it its this that these
+those your you my our we us they them their he she his her i me so if than then also just more most very can will all any each every
+no not do does get got has have here there what when where which who how why up out about whether even while both too only
+youre youll yours theyre dont its`.split(/\s+/));
+// Too generic to stand alone or lead a phrase ("free couple games"), fine at the end ("zombie games").
+const GENERIC = new Set('app apps game games free best new top pro'.split(' '));
+
+/** Candidate keyword phrases (1-3 words) in store text, with how often each appears. Phrases don't cross punctuation. */
+export function phrasesIn(text, maxWords = 3) {
+  const counts = new Map();
+  const segments = String(text || '').toLowerCase().replace(/['’]/g, '').split(/[.,:;!?|()[\]{}"“”/\n•·–—]+|\s-\s/);
+  for (const seg of segments) {
+    const words = seg.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+    for (let n = 1; n <= maxWords; n++) {
       for (let i = 0; i + n <= words.length; i++) {
-        const gram = words.slice(i, i + n);
-        if (stop.has(gram[0]) || stop.has(gram[gram.length - 1])) continue;
-        bump(gram.join(' '), 'competitors');
+        const g = words.slice(i, i + n);
+        if (STOP.has(g[0]) || STOP.has(g[n - 1]) || GENERIC.has(g[0])) continue;
+        if (n === 1 && (g[0].length < 3 || /^\p{N}+$/u.test(g[0]))) continue;
+        if (new Set(g).size < n) continue; // "teardown teardown"
+        const term = g.join(' ');
+        counts.set(term, (counts.get(term) || 0) + 1);
       }
     }
   }
-  return [...ideas.values()]
-    .map((i) => ({ ...i, sources: [...i.sources] }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 60);
+  return counts;
+}
+
+/**
+ * Non-AI keyword ideas for one platform + country, from your own title, subtitle and description, store
+ * autocomplete (seeded with tracked keywords and your own phrases) and competitor titles/subtitles.
+ * A few long-tail autocomplete phrases that match your listing's words come back flagged `niche`.
+ * Costs up to ~24 autocomplete requests.
+ */
+export async function keywordIdeas(appId, store, country) {
+  const api = storeApi(store);
+  const tracked = new Set(q.keywordsByApp(appId).filter((k) => k.country === country).map((k) => k.term));
+  const listing = q.listingFor(appId, store);
+  const snap = listing ? q.latestListingSnapshot(listing.id, country) : null;
+  const ideas = new Map();
+  const bump = (term, source, weight = 1) => {
+    term = normTerm(term);
+    if (!term || tracked.has(term) || term.length < 3) return;
+    const cur = ideas.get(term) || { term, score: 0, sources: new Set() };
+    cur.score += weight;
+    cur.sources.add(source);
+    ideas.set(term, cur);
+  };
+
+  // Your own listing. Description phrases only count when repeated: that's what the app is about.
+  // Single words make weak search terms, so they score low and sink below phrases.
+  const multi = (t) => t.includes(' ');
+  const title = snap?.title || listing?.name || '';
+  const head = [...phrasesIn([title, snap?.subtitle].filter(Boolean).join('\n')).keys()];
+  const desc = [...phrasesIn(snap?.description)]
+    .filter(([t, n]) => multi(t) && n >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 15)
+    .map(([t]) => t);
+  for (const t of head) bump(t, 'your title/subtitle', multi(t) ? 3 : 1);
+  for (const t of desc) bump(t, 'your description', 2);
+
+  // Autocomplete: tracked keywords first, then your own phrases, then one level deeper for long-tail.
+  const seeds = [...new Set([
+    ...[...tracked].slice(0, 10),
+    ...head.filter(multi),
+    ...head.filter((t) => !multi(t) && t.length >= 4),
+    ...desc,
+  ])].slice(0, 20);
+  const fromAutocomplete = new Set();
+  const complete = async (seed) => {
+    for (const s of await api.suggest(seed, country).catch(() => [])) {
+      const t = normTerm(s);
+      // "brand: tagline" / "brand - tagline" is another app's name, not a search.
+      if (/[^\p{L}\p{N}\s'’&-]|\s[-–]\s/u.test(t) || new Set(t.split(' ')).size < t.split(' ').length) continue;
+      bump(t, 'autocomplete', 2);
+      fromAutocomplete.add(t);
+    }
+  };
+  for (const seed of seeds) await complete(seed);
+  const deeper = [...fromAutocomplete]
+    .filter((t) => t.split(' ').length === 2 && !seeds.includes(t) && !tracked.has(t))
+    .sort((a, b) => (ideas.get(b)?.score || 0) - (ideas.get(a)?.score || 0))
+    .slice(0, 4);
+  for (const seed of deeper) await complete(seed);
+
+  const titles = q.competitors(appId, store, country).flatMap((c) => [c.title || c.name, c.subtitle]).filter(Boolean);
+  for (const [t, n] of phrasesIn(titles.join('\n'))) bump(t, 'competitors', n);
+
+  // Niche: 3+ word searches people actually type that share words with your listing. Less traffic, easier to rank.
+  // A match needs 2+ of your words, or nothing but your words: "life is strange" isn't a niche for a "couple life" app.
+  const content = (t) => [...new Set(t.split(' ').filter((w) => !STOP.has(w) && !GENERIC.has(w) && !/^\p{N}+$/u.test(w)))];
+  const vocab = new Set([...head, ...desc, ...tracked].flatMap(content));
+  const relevance = (t) => content(t).filter((w) => vocab.has(w)).length;
+  const ownName = normTerm(title.replace(/[^\p{L}\p{N}\s]/gu, ' '));
+  const niche = [...fromAutocomplete]
+    .filter((t) => ideas.has(t) && t.split(' ').length >= 3 && t !== ownName)
+    .filter((t) => relevance(t) >= 2 || (relevance(t) >= 1 && relevance(t) === content(t).length))
+    .sort((a, b) => relevance(b) - relevance(a) || ideas.get(b).score - ideas.get(a).score)
+    .filter((t, i, all) => all.slice(0, i).filter((u) => u.split(' ')[0] === t.split(' ')[0]).length < 2) // variety
+    .slice(0, 6);
+  for (const t of niche) ideas.get(t).niche = true;
+
+  const out = (i) => ({ ...i, sources: [...i.sources] });
+  const rest = [...ideas.values()].filter((i) => !i.niche).sort((a, b) => b.score - a.score).slice(0, 60);
+  return [...rest, ...niche.map((t) => ideas.get(t))].map(out);
 }
 
 // ---- overview -------------------------------------------------------------------

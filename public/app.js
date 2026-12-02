@@ -273,7 +273,7 @@ async function tabKeywords(el, ctx) {
           <option value="${cc}">${ccLabel(cc)} only</option>
           <option value="all">All countries (${app.markets.map((c) => c.toUpperCase()).join(', ')})</option></select>` : ''}
         <button class="btn primary" id="addKw">Track</button>
-        <button class="btn" id="ideasBtn" title="Ideas from ${STORE[st]} autocomplete and competitor metadata (no AI)">Ideas</button>
+        <button class="btn" id="ideasBtn" title="Ideas from your listing text, ${STORE[st]} autocomplete and competitor metadata (no AI)">Ideas</button>
         <button class="btn" id="rewriteBtn" title="Have Claude write a ${STORE[st]} listing around your best keyword opportunities">✍ Rewrite listing</button>
       </div>
       <p class="small muted" style="margin:8px 0 0">Keywords belong to a country and are checked on every platform (${app.listings.map((l) => STORE[l.store]).join(' and ')}).</p>
@@ -323,9 +323,12 @@ async function tabKeywords(el, ctx) {
   };
   $('#ideasBtn').onclick = (e) => busy(e.currentTarget, async () => {
     const ideas = await api(`/apps/${app.id}/keyword-ideas?${qs}`);
-    $('#ideas').innerHTML = ideas.length ? `<p class="small muted" style="margin:12px 0 8px">Click + to track in ${cc.toUpperCase()}. From ${STORE[st]} autocomplete${comps.length ? ' and competitor titles' : ''}.</p>
-      <div class="chips">${ideas.map((i) => `<span class="chip" title="${esc(i.sources.join(', '))}">${esc(i.term)} <button data-idea="${esc(i.term)}" title="Track">+</button></span>`).join('')}</div>`
-      : '<p class="small muted">No ideas yet. Track a few keywords or add competitors first.</p>';
+    const chips = (list) => `<div class="chips">${list.map((i) => `<span class="chip" title="${esc(i.sources.join(', '))}">${esc(i.term)} <button data-idea="${esc(i.term)}" title="Track">+</button></span>`).join('')}</div>`;
+    const niche = ideas.filter((i) => i.niche);
+    $('#ideas').innerHTML = ideas.length ? `<p class="small muted" style="margin:12px 0 8px">Click + to track in ${cc.toUpperCase()}. From your listing, ${STORE[st]} autocomplete${comps.length ? ' and competitor titles' : ''}. Hover for sources.</p>
+      ${chips(ideas.filter((i) => !i.niche))}
+      ${niche.length ? `<p class="small muted" style="margin:12px 0 8px"><b>Niche</b>: longer, specific searches people type. Less traffic, easier to rank.</p>${chips(niche)}` : ''}`
+      : '<p class="small muted">No ideas yet. Refresh the app so its listing text is loaded, or track a keyword or competitor.</p>';
     $('#ideas').querySelectorAll('[data-idea]').forEach((b) => { b.onclick = () => addTerms([b.dataset.idea], b, [cc]); });
   });
 

@@ -77,6 +77,16 @@ test('Claude context is compact and respects the review budget', () => {
   assert.match(text, /KEYWORDS \(term\|rank\|rank 7d ago\|pop\|diff\):\ntest game\|7\|-\|-\|40/);
 });
 
+test('keyword ideas: phrases from store text', () => {
+  const p = tracker.phrasesIn('Couple Games: 2 Player Games for You\nThe best truth or dare. Truth or dare night!');
+  assert.ok(p.has('couple games'));
+  assert.ok(p.has('2 player games'));
+  assert.equal(p.get('truth or dare'), 2);
+  assert.ok(!p.has('games 2 player'), 'phrases stop at punctuation');
+  assert.ok(!p.has('games for you') && !p.has('the best'), 'no stop-word edges');
+  assert.ok(!p.has('games') && !p.has('free couple'), 'generic words never stand alone or lead');
+});
+
 test('front-end script parses', () => {
   const r = spawnSync(process.execPath, ['--check', 'public/app.js'], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);

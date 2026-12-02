@@ -119,7 +119,7 @@ server.registerTool('check_listing', {
   .map(({ key, count, limit, issues }) => ({ key, count, limit, issues }))));
 
 server.registerTool('keyword_ideas', {
-  description: 'Untracked keyword ideas from store autocomplete and competitor titles/subtitles, for one platform and country.',
+  description: 'Untracked keyword ideas from your own title/subtitle/description, store autocomplete and competitor titles/subtitles, for one platform and country. Long-tail picks are flagged niche.',
   inputSchema: { app_id: appId, store: store.optional(), country: country.optional() },
 }, async ({ app_id, store, country }) => {
   const s = pickScope(app_id, { store, country: country?.toLowerCase() });
