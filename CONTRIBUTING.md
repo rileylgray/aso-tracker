@@ -1,11 +1,12 @@
 # Contributing to ASO Tracker
 
-Thanks for helping! Bug reports, ideas and pull requests are all welcome.
+Thanks for helping! Bug reports, ideas and pull requests are all welcome. Please follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## How changes get in
 
 - `main` is protected. Every change from contributors arrives as a **pull request**, must pass **CI**
-  (`npm test` on Node 22.13 and 24), and needs the **maintainer's approval** before it can be merged.
+  (`npm test` on Linux, macOS and Windows), and needs the **maintainer's approval** before it can be merged.
 - Fork the repo, create a branch, open a pull request against `main`, and fill in the template.
 - For anything bigger than a small fix, please open an issue first so we can agree on the approach before you
   spend time on it.
@@ -39,7 +40,9 @@ See [CLAUDE.md](CLAUDE.md) for a map of the code and the data model.
 4. **Be kind to the stores.** Keep requests going through `src/stores/http.js` (throttled), and don't raise
    request rates.
 5. **Match the existing style:** ES modules, small functions, comments that explain *why*.
-6. **Add or update tests** in `test/` for logic you change, and keep them offline.
+6. **Add or update tests** in `test/` for logic you change, and keep them offline. CI runs them on Linux, macOS
+   and Windows.
+7. **Note user-facing changes** under an "Unreleased" heading in [CHANGELOG.md](CHANGELOG.md).
 
 ## Reporting bugs
 

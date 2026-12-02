@@ -10,6 +10,9 @@ countries**, alongside your **competitors**. It also connects to **your own Clau
 
 There are no accounts, no paid data APIs and no usage limits. Everything is stored in one SQLite file on your machine.
 
+![ASO Tracker keyword view: platform and country switchers, keyword ranks with popularity and difficulty, rank history chart and the current top 10](docs/screenshot.png)
+<sub>Keyword view (rank history in this screenshot is sample data).</sub>
+
 ---
 
 ## Contents
@@ -96,7 +99,7 @@ Open **http://localhost:4321** in your browser. Stop the server with `Ctrl+C`. Y
 ## 4. How it fits together
 
 ```
-App  (e.g. "Couple Games")
+App  (e.g. "Habit Tracker")
 ├── Platforms     App Store listing and/or Google Play listing
 ├── Countries     us, gb, de, …  (each has its own keywords, ranks, ratings, reviews)
 ├── Keywords      belong to one country; ranked on every platform
@@ -232,7 +235,7 @@ are: `list_apps`, `overview`, `get_app_overview`, `keyword_rank_history`, `searc
 (approve it once). Then ask things like:
 
 - *"Which of my keywords dropped this week, on which platform and country?"*
-- *"Compare my iOS and Android ranks for 'couple games' in the US and UK."*
+- *"Compare my iOS and Android ranks for 'habit tracker' in the US and UK."*
 - *"Find 10 long-tail keywords for Germany where the top 10 apps have under 1,000 ratings, and track them."*
 - *"Start tracking my app in Canada and copy the US keywords."*
 - *"Write my Google Play listing for Germany around my best opportunities, and check it before showing me."*
@@ -339,7 +342,8 @@ Good to know:
 
 ## 12. Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). In short: fork, branch, run `npm test`,
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md);
+changes between versions are in the [CHANGELOG](CHANGELOG.md). In short: fork, branch, run `npm test`,
 and open a pull request. Every pull request needs passing CI and the maintainer's approval before it's
 merged. Report security issues privately ([SECURITY.md](SECURITY.md)).
 

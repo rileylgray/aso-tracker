@@ -2,7 +2,7 @@
 // nothing native to compile. Everything lives in one file under data/.
 //
 // Model:
-//   app            one of your products ("Couple Games")
+//   app            one of your products ("Habit Tracker")
 //   ├─ listings    its store listings: one per platform (ios / android)
 //   ├─ markets     countries you track it in (us, gb, de, …)
 //   ├─ keywords    search terms, each belonging to one country; checked on every listing
