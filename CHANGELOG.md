@@ -2,7 +2,7 @@
 
 All notable changes to this project are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## [1.1.0] - 2026-12-02
 
 - Keyword difficulty is now relative to your app: the top 10 are compared with your listing's rating count and
   star rating in that country, instead of being scored on absolute strength alone. Existing keywords switch
