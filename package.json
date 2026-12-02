@@ -1,6 +1,6 @@
 {
   "name": "aso-tracker",
-  "version": "2.0.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Self-hosted App Store & Google Play keyword rank tracker with Claude built in. Runs locally, no accounts.",
   "type": "module",
@@ -28,5 +28,20 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/rileylgray/aso-tracker.git"
+  },
+  "keywords": [
+    "aso",
+    "app-store-optimization",
+    "app-store",
+    "google-play",
+    "keyword-tracking",
+    "rank-tracker",
+    "claude",
+    "mcp",
+    "self-hosted"
+  ],
+  "homepage": "https://github.com/rileylgray/aso-tracker#readme",
+  "bugs": {
+    "url": "https://github.com/rileylgray/aso-tracker/issues"
   }
 }

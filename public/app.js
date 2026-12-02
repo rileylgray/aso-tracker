@@ -57,7 +57,8 @@ async function busy(btn, fn) {
 }
 
 const storeBadge = (s) => `<span class="badge ${s}">${STORE[s]}</span>`;
-const iconImg = (src, cls = '') => (src ? `<img class="icon ${cls}" src="${esc(src)}" alt="" loading="lazy">` : `<div class="icon ${cls}"></div>`);
+// Falls back to a blank tile if the store's image server can't be reached.
+const iconImg = (src, cls = '') => (src ? `<img class="icon ${cls}" src="${esc(src)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:this.className}))">` : `<div class="icon ${cls}"></div>`);
 const stars = (r) => (r ? '★'.repeat(Math.round(r)) + '☆'.repeat(5 - Math.round(r)) : '');
 const rankCell = (r, depth) => (r == null ? `<span class="muted" title="Not in the top ${depth || ''} results">–</span>` : `<span class="rank ${r <= 10 ? 'top10' : ''}">${r}</span>`);
 function deltaCell(now, before) {
@@ -268,7 +269,7 @@ async function tabKeywords(el, ctx) {
   el.innerHTML = `<div class="stack">
     <div class="card">
       <div class="row">
-        <textarea id="newKw" rows="1" placeholder="Add keywords, comma or newline separated: couple games, date night ideas" style="flex:1;min-width:240px"></textarea>
+        <textarea id="newKw" rows="1" placeholder="Add keywords, comma separated: habit tracker, planner" style="flex:1;min-width:240px"></textarea>
         ${many ? `<select id="kwScope" title="Which countries to track these keywords in">
           <option value="${cc}">${ccLabel(cc)} only</option>
           <option value="all">All countries (${app.markets.map((c) => c.toUpperCase()).join(', ')})</option></select>` : ''}
@@ -543,7 +544,7 @@ async function tabClaude(el, ctx) {
       <button class="btn ai-action" data-task="reviews"><b>Analyse reviews</b><span>Complaints, praise, feature requests</span></button>
     </div>
     <div class="card"><div class="row">
-      <input type="text" id="question" placeholder="Ask anything, e.g. “Why did I drop for couple games?” or “Which keywords should I drop?”" style="flex:1;min-width:240px">
+      <input type="text" id="question" placeholder="Ask anything, e.g. “Why did I drop this week?” or “Which keywords should I stop tracking?”" style="flex:1;min-width:240px">
       <button class="btn primary" id="askBtn">Ask Claude</button></div></div>
     <div class="card" id="aiOut" hidden></div>
     ${runs.length ? `<div class="card"><h3>Earlier results</h3>${runs.map((r) => `<details class="run"><summary>${label[r.kind] || r.kind}${r.input ? `: “${esc(r.input.slice(0, 80))}”` : ''} · ${r.store ? STORE[r.store] : ''} ${r.country ? r.country.toUpperCase() : ''} · ${ago(r.created_at)}${r.input_tokens != null ? ` · ${ktok(r.input_tokens + r.output_tokens)} tokens` : ''}</summary>

@@ -15,7 +15,7 @@ const tracker = await import('../src/tracker.js');
 const ai = await import('../src/ai.js');
 
 test('parseAppInput understands store links, ids and package names', () => {
-  assert.deepEqual(tracker.parseAppInput('https://apps.apple.com/us/app/some-app/id6761193720'), { store: 'ios', id: '6761193720' });
+  assert.deepEqual(tracker.parseAppInput('https://apps.apple.com/us/app/some-app/id123456789'), { store: 'ios', id: '123456789' });
   assert.deepEqual(tracker.parseAppInput('id123456789'), { store: 'ios', id: '123456789' });
   assert.deepEqual(tracker.parseAppInput('https://play.google.com/store/apps/details?id=com.example.app&hl=en'), { store: 'android', id: 'com.example.app' });
   assert.deepEqual(tracker.parseAppInput('com.example.app'), { store: 'android', id: 'com.example.app' });
