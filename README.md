@@ -6,7 +6,7 @@
 A self-hosted App Store Optimization dashboard that runs on your own computer. It tracks keyword rankings
 for **as many apps as you like**, on **both the Apple App Store and Google Play**, in **any number of
 countries**, alongside your **competitors**. It also connects to **your own Claude** for keyword ideas,
-metadata rewrites and review analysis.
+**ready-to-paste listing rewrites** and review analysis.
 
 There are no accounts, no paid data APIs and no usage limits. Everything is stored in one SQLite file on your machine.
 
@@ -87,8 +87,11 @@ Open **http://localhost:4321** in your browser. Stop the server with `Ctrl+C`. Y
    shortcuts). When adding a country you can copy the keywords from an existing one.
 6. **Add more apps.** Click **+ Add** again. The **Overview** page (click *ASO Tracker* top left) lists every
    app × platform × country with top-10 counts and 7-day movement.
-7. **Try Claude.** In the **Claude** tab: *Suggest keywords*, *Optimise metadata*, *Analyse reviews*, or ask
-   anything. See [Connect your Claude](#5-connect-your-claude).
+7. **Rewrite your listing.** Click **✍ Rewrite listing** (Keywords or Claude tab) to get a store listing for the
+   current platform and country that's built around your best keyword opportunities, checked against the store's
+   limits and rules, with a **Copy** button on every field. See [Rewrite listing](#rewrite-listing).
+8. **Try the rest of Claude.** In the **Claude** tab: *Suggest keywords*, *Analyse reviews*, or ask anything.
+   See [Connect your Claude](#5-connect-your-claude).
 
 ## 4. How it fits together
 
@@ -143,16 +146,47 @@ Claude always works on the **platform and country you have selected**. It sees t
 keywords with ranks/popularity/difficulty, competitors and recent reviews, and writes keyword suggestions in that
 country's language.
 
+### Rewrite listing
+
+**✍ Rewrite listing** writes the fields for the platform you're on, ready to paste:
+
+| App Store | Google Play |
+|---|---|
+| App name (30), subtitle (30), keyword field (100), promotional text (170), optionally the description (4000) | App name (30), short description (80), full description (4000) |
+
+How it works:
+
+1. **Opportunities:** your tracked keywords in that country are scored as popularity × (1 − difficulty), weighted
+   by how much room there is to climb. Each is labelled *keep* (rank 1–3), *push to top 3* (4–10) or
+   *opportunity* (11+ or not ranking). Claude is told to keep the winners and move the best opportunities into
+   the fields that carry the most search weight.
+2. **Platform rules** are part of the prompt: character limits, Apple's keyword-field conventions, and Google
+   Play's metadata policy (no emojis, ALL CAPS, "best"/"#1"/"free" claims, keyword stuffing, testimonials or
+   competitor names).
+3. **Checks in code** before you see anything:
+   - Every field's length is checked.
+   - The iOS keyword field is cleaned: no spaces, no duplicates, no words already in the name/subtitle, trimmed
+     to fit 100 characters.
+   - A name or subtitle that comes back too long gets one cheap "shorten this" pass.
+   - Each field is checked for claims, emojis, caps, competitor names and over-repeated keywords.
+4. **You get** each field with its character count (e.g. `26/30`), a ✓ or the issues found, the current text for
+   comparison, a **Copy** button, a **Copy all** button, two alternative name/subtitle pairs, and which keyword
+   went where.
+
+It also tells you where to paste (App Store Connect / Play Console). A rewrite typically uses about 3.5–4k input
+and 2–3.5k output tokens. Apple counts the keyword field in bytes, so for non-Latin languages check the count in
+App Store Connect.
+
 ### Keeping token usage low
 
 Every Claude feature is built to use as few tokens as possible without hurting the answers:
 
 | Saving | How |
 |---|---|
-| **Send only what each task needs** | Review analysis gets reviews but no description or competitors; metadata rewrites get the description and keywords but only a few reviews; and so on. |
+| **Send only what each task needs** | Review analysis gets reviews but no description or competitors; listing rewrites get the description, scored keyword opportunities and only a few reviews; and so on. |
 | **Compact format** | Data is sent as short `term\|rank\|pop\|diff` style tables, not JSON. Descriptions and reviews are trimmed, whitespace collapsed, duplicate and empty reviews dropped, and reviews capped by a character budget (1–3★ first for review analysis, since they hold most of the signal). Together this is **~75–80% fewer input tokens** than sending everything. |
 | **Short answers** | Prompts ask for no preamble, word limits, and 12-word reasons on keyword suggestions. |
-| **Right-sized effort** | Keyword suggestions and metadata rewrites use `medium` effort; review summaries and questions use `low`. Effort mostly controls hidden "thinking" tokens. |
+| **Right-sized effort** | Keyword suggestions and listing rewrites use `medium` effort; review summaries, questions and the "shorten this" fix use `low`. Effort mostly controls hidden "thinking" tokens. |
 | **Lean Claude Code calls** | With the Claude Code option, the tracker runs `claude` from a temp folder with no tools, MCP servers, project settings or skills, which cuts its fixed overhead from ~5.5k to ~1.4k input tokens per call. |
 | **Reuse instead of re-ask** | If you run the same task on the same data within 24 hours, the earlier answer is shown instead (zero tokens). Click **Run again** to force a fresh one. |
 
@@ -166,7 +200,9 @@ To spend even less, set `ASO_CLAUDE_MODEL=claude-sonnet-5-5` (API) or `ASO_CLAUD
 
 The repo includes an MCP server (`src/mcp.js`) so Claude can query and manage your tracker directly. Its tools
 are: `list_apps`, `overview`, `get_app_overview`, `keyword_rank_history`, `search_store`, `add_keywords`,
-`remove_keyword`, `add_app`, `add_platform`, `add_country`, `add_competitor`, `keyword_ideas` and `refresh`.
+`remove_keyword`, `add_app`, `add_platform`, `add_country`, `add_competitor`, `keyword_ideas`,
+`listing_opportunities` (platform rules + scored keywords), `check_listing` (validate text you've written) and
+`refresh`.
 
 **Claude Code:** run `claude` inside the `aso-tracker` folder. It picks up `.mcp.json` automatically
 (approve it once). Then ask things like:
@@ -175,6 +211,7 @@ are: `list_apps`, `overview`, `get_app_overview`, `keyword_rank_history`, `searc
 - *"Compare my iOS and Android ranks for 'couple games' in the US and UK."*
 - *"Find 10 long-tail keywords for Germany where the top 10 apps have under 1,000 ratings, and track them."*
 - *"Start tracking my app in Canada and copy the US keywords."*
+- *"Write my Google Play listing for Germany around my best opportunities, and check it before showing me."*
 
 **Claude Desktop:** Settings → Developer → Edit Config, and add (use your real path):
 
@@ -290,6 +327,7 @@ src/server.js         Express API + daily auto-refresh
 src/tracker.js        apps / platforms / countries / competitors, rank checks, metrics, refresh
 src/stores/           App Store + Google Play connectors
 src/ai.js             Claude (API or Claude Code CLI) + ASO prompts
+src/listing.js        store field limits, policy rules and listing checks
 src/mcp.js            MCP server for Claude Code / Desktop
 src/cli.js            npm run refresh / report
 src/db.js             SQLite schema + queries (node:sqlite, nothing to compile)

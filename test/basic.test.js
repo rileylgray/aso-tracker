@@ -101,3 +101,23 @@ test('server starts and answers /api/status', async () => {
     child.kill();
   }
 });
+
+test('listing rules: keyword field cleanup and checks', async () => {
+  const { normalizeKeywordField, checkListing, fitText } = await import('../src/listing.js');
+  const k = normalizeKeywordField('Couple, games, date night,party, quiz,quiz,  trivia ', { title: 'Couple Games', subtitle: 'Date Night Fun', limit: 20 });
+  assert.equal(k.value, 'party,quiz,trivia');
+  assert.deepEqual(k.removed, ['couple', 'games', 'date night']);
+  const k2 = normalizeKeywordField('aaaaaaaaaa,bbbbbbbbbb,cccccccccc', { limit: 21 });
+  assert.equal(k2.value, 'aaaaaaaaaa,bbbbbbbbbb');
+  assert.deepEqual(k2.dropped, ['cccccccccc']);
+
+  const [title, short] = checkListing('android', { title: 'BEST Couple Games 🎉 for Two Players!', short_description: 'Play Mellova-style games' }, { competitorNames: ['Mellova: Couples Games'] });
+  assert.ok(title.issues.some((i) => i.level === 'error' && /over/.test(i.text)));
+  assert.ok(title.issues.some((i) => /Emojis/.test(i.text)));
+  assert.ok(title.issues.some((i) => /claims/.test(i.text)));
+  assert.ok(short.issues.some((i) => /competitor/.test(i.text)));
+  const [ok] = checkListing('ios', { title: 'Couple Games: 2 Player' });
+  assert.deepEqual(ok.issues, []);
+
+  assert.ok(fitText('One sentence here. Two sentence here. Three.', 30).length <= 30);
+});

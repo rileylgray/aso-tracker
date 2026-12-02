@@ -31,6 +31,9 @@ data. Use `search_store` for live checks; use `add_keywords`, `add_country` etc.
   refresh loop; overview.
 - `src/ai.js`: Claude via `@anthropic-ai/sdk` when `ANTHROPIC_API_KEY` is set, otherwise the `claude` CLI (`-p`).
   `pickScope` / `buildContext` choose the listing + country. Prompts live here.
+- `src/listing.js`: per-platform field limits + policy rules (`RULES`), keyword-field cleanup, `checkListing`.
+  Used by the rewrite task (`TASKS.rewrite` + `postRewrite` in ai.js) and the `check_listing` MCP tool. Update
+  limits/rules here when Apple or Google change them.
 - `src/db.js`: schema (`CREATE TABLE IF NOT EXISTS` on startup) and all SQL.
 
 ## Rules

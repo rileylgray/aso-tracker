@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { q, appDetail } from './db.js';
 import * as tracker from './tracker.js';
 import { buildContext, contextText, pickScope } from './ai.js';
+import { RULES, checkListing } from './listing.js';
 
 const server = new McpServer({ name: 'aso-tracker', version: '2.0.0' });
 // Compact JSON (no indentation) keeps tool results small in Claude's context.
@@ -92,6 +93,30 @@ server.registerTool('add_competitor', {
   description: "Track a competitor app (App Store or Google Play link / id). It's compared on that platform in all of the app's countries.",
   inputSchema: { app_id: appId, link: z.string(), store: store.optional() },
 }, async ({ app_id, link, store }) => text(await tracker.addCompetitor(app_id, { input: link, store })));
+
+server.registerTool('listing_opportunities', {
+  description: "For rewriting a store listing: the platform's field limits and policy rules, plus tracked keywords ranked by opportunity (status win = rank 1-3, push = 4-10, gap = 11+/unranked; higher score = more to gain).",
+  inputSchema: { app_id: appId, store: store.optional(), country: country.optional() },
+}, async ({ app_id, store, country }) => {
+  const s = pickScope(app_id, { store, country: country?.toLowerCase() });
+  const snap = q.latestListingSnapshot(s.listing.id, s.country) || {};
+  return text({
+    store: s.store, country: s.country,
+    current: { title: snap.title, [s.store === 'ios' ? 'subtitle' : 'short_description']: snap.subtitle },
+    fields: RULES[s.store].fields.map(({ key, limit, indexed }) => ({ key, limit, indexed })),
+    rules: RULES[s.store].guidance,
+    opportunities: tracker.keywordOpportunities(app_id, s.store, s.country).slice(0, 30),
+  });
+});
+
+server.registerTool('check_listing', {
+  description: 'Check proposed listing text against the platform limits and policy (length, claims like "best"/"free", emojis, caps, competitor names). Pass only the fields you want checked.',
+  inputSchema: {
+    app_id: appId, store,
+    fields: z.object({ title: z.string().optional(), subtitle: z.string().optional(), keywords: z.string().optional(), promotional_text: z.string().optional(), short_description: z.string().optional(), description: z.string().optional() }),
+  },
+}, async ({ app_id, store, fields }) => text(checkListing(store, fields, { competitorNames: q.competitors(app_id, store).map((c) => c.name) })
+  .map(({ key, count, limit, issues }) => ({ key, count, limit, issues }))));
 
 server.registerTool('keyword_ideas', {
   description: 'Untracked keyword ideas from store autocomplete and competitor titles/subtitles, for one platform and country.',

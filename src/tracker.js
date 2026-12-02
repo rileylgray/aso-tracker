@@ -328,6 +328,34 @@ export async function keywordIdeas(appId, store, country) {
 
 // ---- overview -------------------------------------------------------------------
 
+// ---- keyword opportunities -------------------------------------------------------
+
+/**
+ * Rank tracked keywords by how much a metadata change could gain:
+ * popularity × (1 − difficulty), weighted by headroom (an unranked or #40
+ * keyword has more to gain than a #2 one). Popularity defaults to 40 when it
+ * hasn't been estimated yet.
+ *   status: "win"  ranks 1-3, keep it in the metadata
+ *           "push" ranks 4-10, close to the top
+ *           "gap"  ranks 11+ or not found: the biggest upside
+ */
+export function keywordOpportunities(appId, store, country) {
+  const listing = q.listingFor(appId, store);
+  if (!listing) return [];
+  return q.keywords(appId, country, listing.id, store)
+    .map((k) => {
+      const pop = k.popularity ?? 40;
+      const diff = k.difficulty ?? 50;
+      const status = k.rank && k.rank <= 3 ? 'win' : k.rank && k.rank <= 10 ? 'push' : 'gap';
+      const headroom = { win: 0.35, push: 0.7, gap: 1 }[status];
+      return {
+        term: k.term, rank: k.rank, pop: k.popularity, diff: k.difficulty, status,
+        score: Math.round(pop * (1 - diff / 130) * headroom),
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+}
+
 /** One row per app × platform × country with rank counts and 7-day movement. */
 export function overview() {
   const rows = [];

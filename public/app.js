@@ -274,6 +274,7 @@ async function tabKeywords(el, ctx) {
           <option value="all">All countries (${app.markets.map((c) => c.toUpperCase()).join(', ')})</option></select>` : ''}
         <button class="btn primary" id="addKw">Track</button>
         <button class="btn" id="ideasBtn" title="Ideas from ${STORE[st]} autocomplete and competitor metadata (no AI)">Ideas</button>
+        <button class="btn" id="rewriteBtn" title="Have Claude write a ${STORE[st]} listing around your best keyword opportunities">✍ Rewrite listing</button>
       </div>
       <p class="small muted" style="margin:8px 0 0">Keywords belong to a country and are checked on every platform (${app.listings.map((l) => STORE[l.store]).join(' and ')}).</p>
       <div id="ideas"></div>
@@ -316,6 +317,10 @@ async function tabKeywords(el, ctx) {
   const scopeCountries = () => ($('#kwScope')?.value === 'all' ? app.markets : [cc]);
   $('#addKw').onclick = (e) => { const v = $('#newKw').value.trim(); if (v) addTerms(v, e.currentTarget, scopeCountries()); };
   $('#newKw').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#addKw').click(); } };
+  $('#rewriteBtn').onclick = () => {
+    try { sessionStorage.setItem('autorun', 'rewrite'); } catch { /* ignore */ }
+    location.hash = appUrl(app.id, 'claude', st, cc);
+  };
   $('#ideasBtn').onclick = (e) => busy(e.currentTarget, async () => {
     const ideas = await api(`/apps/${app.id}/keyword-ideas?${qs}`);
     $('#ideas').innerHTML = ideas.length ? `<p class="small muted" style="margin:12px 0 8px">Click + to track in ${cc.toUpperCase()}. From ${STORE[st]} autocomplete${comps.length ? ' and competitor titles' : ''}.</p>
@@ -523,13 +528,18 @@ async function tabClaude(el, ctx) {
   const { app, store: st, country: cc } = ctx;
   const ai = state.status?.ai || (await loadStatus())?.ai;
   const runs = await api(`/apps/${app.id}/ai`);
-  const label = { keywords: 'Keyword suggestions', metadata: 'Metadata rewrite', reviews: 'Review analysis', ask: 'Question' };
+  const label = { keywords: 'Keyword suggestions', rewrite: 'Listing rewrite', metadata: 'Metadata ideas', reviews: 'Review analysis', ask: 'Question' };
   el.innerHTML = `<div class="stack">
     ${ai?.provider === 'none' ? `<div class="card" style="border-color:var(--warn)"><b>Claude isn't connected.</b> <span class="muted">${esc(ai.help)}</span></div>` : `<p class="small muted" style="margin:0">Using ${ai?.provider === 'api' ? `the Anthropic API (${esc(ai.model)})` : 'your Claude Code login'}. Claude sees this app's <b>${STORE[st]}</b> data for <b>${esc(COUNTRIES[cc] || cc.toUpperCase())}</b>: metadata, keywords, competitors and recent reviews. Switch platform or country above to change that.</p>`}
     ${ai?.usage_30d?.runs ? `<p class="small muted" style="margin:0">Last 30 days: ${ai.usage_30d.runs} Claude runs, ${ktok(ai.usage_30d.input_tokens)} input + ${ktok(ai.usage_30d.output_tokens)} output tokens. Identical requests within 24h reuse the earlier answer at no cost.</p>` : ''}
+    <div class="card rewrite-cta">
+      <div style="flex:1;min-width:240px"><b>Rewrite my ${STORE[st]} listing</b>
+        <div class="small muted">Uses your best keyword opportunities in ${ccLabel(cc)} and ${STORE[st]}'s rules to write ${st === 'ios' ? 'the name, subtitle, keyword field and promotional text' : 'the name, short description and full description'}, checked against the character limits and ready to copy.</div></div>
+      ${st === 'ios' ? '<label class="small row" style="gap:6px"><input type="checkbox" id="incDesc"> Include description</label>' : ''}
+      <button class="btn primary" data-task="rewrite">✍ Rewrite listing</button>
+    </div>
     <div class="ai-actions">
       <button class="btn ai-action" data-task="keywords"><b>Suggest keywords</b><span>20 new terms for ${ccLabel(cc)}, one click to track</span></button>
-      <button class="btn ai-action" data-task="metadata"><b>Optimise metadata</b><span>Title / ${st === 'ios' ? 'subtitle / keyword field' : 'short description'} options</span></button>
       <button class="btn ai-action" data-task="reviews"><b>Analyse reviews</b><span>Complaints, praise, feature requests</span></button>
     </div>
     <div class="card"><div class="row">
@@ -537,7 +547,7 @@ async function tabClaude(el, ctx) {
       <button class="btn primary" id="askBtn">Ask Claude</button></div></div>
     <div class="card" id="aiOut" hidden></div>
     ${runs.length ? `<div class="card"><h3>Earlier results</h3>${runs.map((r) => `<details class="run"><summary>${label[r.kind] || r.kind}${r.input ? `: “${esc(r.input.slice(0, 80))}”` : ''} · ${r.store ? STORE[r.store] : ''} ${r.country ? r.country.toUpperCase() : ''} · ${ago(r.created_at)}${r.input_tokens != null ? ` · ${ktok(r.input_tokens + r.output_tokens)} tokens` : ''}</summary>
-      <div class="md">${r.kind === 'keywords' ? keywordList(JSON.parse(r.output || '{}'), false, r.country) : md(r.output)}</div></details>`).join('')}</div>` : ''}
+      <div class="md">${r.kind === 'keywords' ? keywordList(JSON.parse(r.output || '{}'), false, r.country) : r.kind === 'rewrite' ? rewriteView(JSON.parse(r.output || '{}'), r.id) : md(r.output)}</div></details>`).join('')}</div>` : ''}
   </div>`;
 
   const out = $('#aiOut');
@@ -545,12 +555,14 @@ async function tabClaude(el, ctx) {
     out.hidden = false;
     out.innerHTML = '<p class="muted"><span class="spinner"></span> Claude is thinking. This can take up to a minute.</p>';
     try {
-      const res = await api(`/apps/${app.id}/ai/${task}`, { body: { store: st, country: cc, question, force } });
+      const res = await api(`/apps/${app.id}/ai/${task}`, { body: { store: st, country: cc, question, force, include_description: !!$('#incDesc')?.checked } });
       const meta = res.cached
         ? `<div class="row small muted" style="margin-bottom:8px">Reused the answer from ${ago(res.run.created_at)}: the data hasn't changed, so no tokens were used. <button class="btn small" id="rerun">Run again</button></div>`
         : `<div class="small muted" style="margin-bottom:8px">${tokens(res.run)}</div>`;
-      out.innerHTML = meta + (task === 'keywords' ? keywordList(res.result, true, cc) : `<div class="md">${md(res.result)}</div>`);
+      out.innerHTML = meta + (task === 'keywords' ? keywordList(res.result, true, cc) : task === 'rewrite' ? rewriteView(res.result, 'new') : `<div class="md">${md(res.result)}</div>`);
       wireKeywordAdds(out, app);
+      wireCopy(out);
+      if (task === 'rewrite') out.scrollIntoView({ behavior: 'smooth', block: 'start' });
       const again = $('#rerun');
       if (again) again.onclick = () => run(task, again, question, true);
       if (!res.cached) loadStatus();
@@ -562,6 +574,87 @@ async function tabClaude(el, ctx) {
   $('#askBtn').onclick = (e) => { const v = $('#question').value.trim(); if (v) run('ask', e.currentTarget, v); };
   $('#question').onkeydown = (e) => { if (e.key === 'Enter') $('#askBtn').click(); };
   wireKeywordAdds(el, app);
+  wireCopy(el);
+  // Arrived from the Keywords tab's "Rewrite listing" button.
+  let autorun = null;
+  try { autorun = sessionStorage.getItem('autorun'); sessionStorage.removeItem('autorun'); } catch { /* storage blocked */ }
+  if (autorun === 'rewrite') el.querySelector('[data-task="rewrite"]')?.click();
+}
+
+// ---- listing rewrite view -------------------------------------------------------------
+
+const copyStore = new Map(); // id -> text, so long values don't go into attributes
+let copySeq = 0;
+const copyBtn = (text, label = 'Copy') => {
+  const id = `c${++copySeq}`;
+  copyStore.set(id, text);
+  return `<button class="btn small" data-copy="${id}">${label}</button>`;
+};
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = Object.assign(document.createElement('textarea'), { value: text });
+    document.body.append(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+}
+
+function wireCopy(root) {
+  root.querySelectorAll('[data-copy]').forEach((b) => {
+    b.onclick = async (e) => {
+      e.preventDefault();
+      await copyText(copyStore.get(b.dataset.copy) ?? '');
+      const t = b.textContent;
+      b.textContent = '✓ Copied';
+      setTimeout(() => { b.textContent = t; }, 1500);
+    };
+  });
+}
+
+function countBadge(f) {
+  const over = f.count > f.limit;
+  return `<span class="count ${over ? 'over' : f.count >= f.limit * 0.9 ? 'full' : ''}">${f.count}/${f.limit}</span>`;
+}
+
+function issuesList(f) {
+  if (!f.issues.length) return '<div class="check ok">✓ Within limits and policy checks</div>';
+  return f.issues.map((i) => `<div class="check ${i.level}">${i.level === 'error' ? '✕' : '!'} ${esc(i.text)}</div>`).join('');
+}
+
+function rewriteView(r, runId) {
+  if (!r?.fields) return '<p class="muted">No result.</p>';
+  const all = r.fields.map((f) => `${f.label}:\n${f.value}`).join('\n\n');
+  const statusLabel = { win: 'keep', push: 'push to top 3', gap: 'opportunity' };
+  return `<div class="rewrite">
+    <div class="row"><h3>Ready-to-paste ${STORE[r.store]} listing · ${ccLabel(r.country)}</h3><span class="spacer"></span>${copyBtn(all, 'Copy all')}</div>
+    <p class="small muted" style="margin:4px 0 12px">Paste into ${esc(r.where)}</p>
+    ${r.fields.map((f) => `<div class="field-card">
+      <div class="row"><b>${esc(f.label)}</b><span class="badge">${f.indexed ? 'searchable' : 'not searchable'}</span><span class="spacer"></span>${countBadge(f)}${copyBtn(f.value)}</div>
+      <div class="paste ${f.key === 'description' ? 'long' : ''}">${esc(f.value)}</div>
+      ${issuesList(f)}
+      ${f.current != null && f.key !== 'description' ? `<div class="small muted">Now: ${esc(f.current)}</div>` : ''}
+      ${f.key === 'keywords' ? '<div class="small muted">Now: hidden (only you can see it in App Store Connect)</div>' : ''}
+      ${f.note ? `<div class="small muted">${esc(f.note)}</div>` : ''}
+    </div>`).join('')}
+    ${r.alternatives?.length ? `<h3 style="margin-top:16px">Other options</h3>
+      <div class="table-wrap"><table><tbody>${r.alternatives.map((alt) => `<tr>${alt.map((f) => `<td><div class="small muted">${esc(f.label)} ${countBadge(f)}</div>${esc(f.value)}${f.issues.length ? `<div class="check ${f.issues.some((i) => i.level === 'error') ? 'error' : 'warn'}">${esc(f.issues[0].text)}</div>` : ''}</td>`).join('')}
+        <td style="text-align:right">${copyBtn(alt.map((f) => f.value).join('\n'))}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${r.notes ? `<p class="small" style="margin-top:12px"><b>Trade-offs:</b> ${esc(r.notes)}</p>` : ''}
+    ${r.fixes?.length ? `<div class="small muted"><b>Automatic fixes:</b> ${r.fixes.map(esc).join(' ')}</div>` : ''}
+    ${r.opportunities?.length ? `<h3 style="margin-top:16px">Keyword opportunities</h3>
+      <div class="table-wrap"><table><thead><tr><th>Keyword</th><th>Rank</th><th>Pop.</th><th>Diff.</th><th>Status</th><th>Used in</th></tr></thead><tbody>
+      ${r.opportunities.map((o) => {
+        const t = (r.targets || []).find((x) => x.term.toLowerCase() === o.term.toLowerCase());
+        return `<tr><td>${esc(o.term)}</td><td>${rankCell(o.rank)}</td><td class="num">${o.pop ?? '–'}</td><td class="num">${o.diff ?? '–'}</td>
+          <td><span class="badge status-${o.status}">${statusLabel[o.status]}</span></td><td class="small">${t ? esc(t.field.replace('_', ' ')) : '<span class="muted">–</span>'}</td></tr>`;
+      }).join('')}</tbody></table></div>` : ''}
+    ${(r.targets || []).filter((t) => !r.opportunities?.some((o) => o.term.toLowerCase() === t.term.toLowerCase())).length
+      ? `<p class="small muted">Also targets new terms: ${(r.targets || []).filter((t) => !r.opportunities?.some((o) => o.term.toLowerCase() === t.term.toLowerCase())).map((t) => esc(t.term)).join(', ')}. Track them on the Keywords tab to measure the effect.</p>` : ''}
+  </div>`;
 }
 
 function keywordList(result, fresh, country) {

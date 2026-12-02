@@ -123,6 +123,11 @@ app.get('/api/keywords/:id/top', h((req) => {
   const r = q.latestRanking(kw.id, listing.id);
   return r ? { checked_at: r.checked_at, top_apps: JSON.parse(r.top_apps || '[]') } : { top_apps: [] };
 }));
+app.get('/api/apps/:id/opportunities', h((req) => {
+  const a = mustApp(req.params.id);
+  const s = scope(a.id, req.query);
+  return tracker.keywordOpportunities(a.id, s.store, s.country);
+}));
 app.get('/api/apps/:id/keyword-ideas', h((req) => {
   const a = mustApp(req.params.id);
   const s = scope(a.id, req.query);
@@ -145,9 +150,9 @@ app.get('/api/apps/:id/ai', h((req) => q.aiRuns(mustApp(req.params.id).id)));
 app.post('/api/apps/:id/ai/:task', h(async (req) => {
   const a = mustApp(req.params.id);
   const task = req.params.task;
-  if (!['keywords', 'metadata', 'reviews', 'ask'].includes(task)) throw fail('Unknown AI task');
-  const { store, country, question, force } = req.body || {};
-  const out = await ai.tasks[task](a.id, { store, country }, { question, force: !!force });
+  if (!['keywords', 'rewrite', 'reviews', 'ask'].includes(task)) throw fail('Unknown AI task');
+  const { store, country, question, force, include_description } = req.body || {};
+  const out = await ai.tasks[task](a.id, { store, country }, { question, force: !!force, options: { includeDescription: !!include_description } });
   return { ...out, provider: ai.provider() };
 }));
 

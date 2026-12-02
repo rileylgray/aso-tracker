@@ -14,6 +14,8 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import Anthropic from '@anthropic-ai/sdk';
 import { q } from './db.js';
+import { keywordOpportunities } from './tracker.js';
+import { RULES, normalizeKeywordField, fitText, checkListing } from './listing.js';
 
 const MODEL = process.env.ASO_CLAUDE_MODEL || 'claude-opus-5-5';
 const CLI_BIN = process.env.ASO_CLAUDE_CLI || 'claude';
@@ -268,14 +270,23 @@ const TASKS = {
 Mix head terms and long-tail phrases real users type; use review and competitor wording as signals. Lowercase, 1-4 words.
 Keep each reason under 12 words.`,
   },
-  metadata: {
-    effort: 'medium', maxTokens: 8000,
-    parts: (store) => ({ description: store === 'android' ? 2500 : 1000, reviews: { max: 8, chars: 160, budget: 1000 } }),
-    prompt: (c) => (c.app.store === 'App Store'
-      ? `Write 3 options for title (≤30) + subtitle (≤30) and one keyword field (≤100), each with its character count.
-Under each option, one line on which keywords it targets. Then list tracked keywords not worth the space. Markdown, under 250 words.`
-      : `Write 3 options for title (≤30) + short description (≤80), each with its character count, and up to 8 phrases to work into the full description.
-Under each option, one line on which keywords it targets. Then list tracked keywords not worth the space. Markdown, under 250 words.`),
+  rewrite: {
+    effort: 'medium', maxTokens: 10000,
+    schema: (store, opts) => rewriteSchema(store, opts),
+    // Keywords go in as the scored opportunity table instead of the plain list.
+    parts: (store) => ({ description: store === 'android' ? 3500 : 1500, keywords: false, reviews: { max: 6, chars: 140, budget: 700 } }),
+    extra: (s) => opportunityTable(keywordOpportunities(s.app.id, s.store, s.country)),
+    prompt: (c, _q, opts) => {
+      const ios = c.app.store === 'App Store';
+      return `${RULES[ios ? 'ios' : 'android'].guidance}
+
+Write a complete, ready-to-paste ${c.app.store} listing for ${c.app.country}, in the language people there search in.
+- Keep "win" keywords. Put the highest-score "push" and "gap" opportunities into the most heavily weighted fields (name > ${ios ? 'subtitle > keywords' : 'short description > full description'}).
+- Stay truthful to what the app does (see DESCRIPTION) and keep the brand name. It must read naturally to a person.
+- Count characters: every field must be within its limit.${ios && !opts.includeDescription ? '\n- Skip the description.' : ''}
+targets: each keyword you used and the field it's in. alternatives: 2 other ${ios ? 'name + subtitle' : 'name + short description'} pairs. notes: at most 2 sentences on trade-offs.`;
+    },
+    post: postRewrite,
   },
   reviews: {
     effort: 'low', maxTokens: 6000,
@@ -294,7 +305,7 @@ Under each option, one line on which keywords it targets. Then list tracked keyw
  * Run a task. Reuses the latest answer for the identical input (same data,
  * question, model and effort) from the last ASO_AI_CACHE_HOURS unless `force`.
  */
-async function run(task, appId, scope, { question, force = false } = {}) {
+async function run(task, appId, scope, { question, force = false, options = {} } = {}) {
   const p = provider();
   if (p === 'none') throw new Error(aiStatus().help);
   const def = TASKS[task];
@@ -304,7 +315,9 @@ async function run(task, appId, scope, { question, force = false } = {}) {
   if (task === 'reviews' && !ctx.reviews?.length) {
     throw new Error(`No ${ctx.app.store} reviews stored yet for ${ctx.app.country}. Run a refresh first, or pick another country/platform.`);
   }
-  const prompt = `<aso_data>\n${contextText(ctx)}\n</aso_data>\n\n${def.prompt(ctx, question)}`;
+  const schema = typeof def.schema === 'function' ? def.schema(s.store, options) : def.schema;
+  const extra = def.extra ? `\n\n${def.extra(s)}` : '';
+  const prompt = `<aso_data>\n${contextText(ctx)}${extra}\n</aso_data>\n\n${def.prompt(ctx, question, options)}`;
   const effort = effortFor(task);
   const model = p === 'api' ? MODEL : `cli:${process.env.ASO_CLAUDE_CLI_MODEL || 'default'}`;
   const hash = createHash('sha256').update(JSON.stringify([task, model, effort, SYSTEM, prompt])).digest('hex');
@@ -312,20 +325,101 @@ async function run(task, appId, scope, { question, force = false } = {}) {
 
   if (!force && CACHE_HOURS > 0) {
     const hit = q.cachedAiRun(appId, hash, CACHE_HOURS);
-    if (hit) return { result: task === 'keywords' ? JSON.parse(hit.output) : hit.output, cached: true, run: hit };
+    if (hit) return { result: schema ? JSON.parse(hit.output) : hit.output, cached: true, run: hit };
   }
-  const res = p === 'api'
-    ? await callApi({ system: SYSTEM, prompt, schema: def.schema, effort, maxTokens: def.maxTokens })
-    : await callCli({ system: SYSTEM, prompt, schema: def.schema, effort });
-  const result = def.schema ? parseJson(res.text) : res.text;
-  const output = def.schema ? JSON.stringify(result) : result;
-  const id = q.insertAiRun(appId, where, task, question ?? null, output, p, { hash, ...res.usage });
+  const call = (args) => (p === 'api' ? callApi({ system: SYSTEM, ...args }) : callCli({ system: SYSTEM, ...args }));
+  const res = await call({ prompt, schema, effort, maxTokens: def.maxTokens });
+  let result = schema ? parseJson(res.text) : res.text;
+  const usage = { ...res.usage };
+  if (def.post) {
+    result = await def.post(result, { scope: s, ctx, options, call, usage });
+  }
+  const output = schema ? JSON.stringify(result) : result;
+  const id = q.insertAiRun(appId, where, task, question ?? null, output, p, { hash, ...usage });
   return { result, cached: false, run: q.getAiRun(id) };
+}
+
+// ---- listing rewrite ---------------------------------------------------------------
+
+function opportunityTable(opps) {
+  if (!opps.length) return 'KEYWORD OPPORTUNITIES: none tracked yet. Infer the best keywords from the description, competitors and reviews.';
+  const v = (x) => (x == null ? '-' : x);
+  return `KEYWORD OPPORTUNITIES, best first (term|rank|pop|diff|status|score):\n${opps.slice(0, 30)
+    .map((o) => `${o.term}|${v(o.rank)}|${v(o.pop)}|${v(o.diff)}|${o.status}|${o.score}`).join('\n')}`;
+}
+
+function rewriteSchema(store, { includeDescription } = {}) {
+  const fields = RULES[store].fields.filter((f) => !(f.optional && !includeDescription)).map((f) => f.key);
+  const str = { type: 'string' };
+  const pairKeys = store === 'ios' ? ['title', 'subtitle'] : ['title', 'short_description'];
+  return {
+    type: 'object',
+    properties: {
+      ...Object.fromEntries(fields.map((k) => [k, str])),
+      targets: { type: 'array', items: { type: 'object', properties: { term: str, field: str }, required: ['term', 'field'], additionalProperties: false } },
+      alternatives: { type: 'array', items: { type: 'object', properties: Object.fromEntries(pairKeys.map((k) => [k, str])), required: pairKeys, additionalProperties: false } },
+      notes: str,
+    },
+    required: [...fields, 'targets', 'alternatives', 'notes'],
+    additionalProperties: false,
+  };
+}
+
+/**
+ * Make the rewrite paste-ready: fix what code can fix (keyword field, long
+ * description), ask Claude once, cheaply, to shorten any short field that's
+ * over its limit, then attach per-field checks.
+ */
+async function postRewrite(out, { scope, options, call, usage }) {
+  const { app, store, listing, country } = scope;
+  const rules = RULES[store];
+  const limit = Object.fromEntries(rules.fields.map((f) => [f.key, f.limit]));
+  const fixes = [];
+
+  const shortKeys = store === 'ios' ? ['title', 'subtitle'] : ['title', 'short_description'];
+  const over = shortKeys.filter((k) => out[k] && out[k].length > limit[k]);
+  if (over.length) {
+    const ask = over.map((k) => `${k} (max ${limit[k]}, now ${out[k].length}): ${out[k]}`).join('\n');
+    const schema = { type: 'object', properties: Object.fromEntries(over.map((k) => [k, { type: 'string' }])), required: over, additionalProperties: false };
+    try {
+      const r = await call({
+        prompt: `Shorten each field to fit its character limit. Keep the same keywords and meaning, and keep the brand name.\n${ask}`,
+        schema, effort: 'low', maxTokens: 2000,
+      });
+      usage.input += r.usage.input;
+      usage.output += r.usage.output;
+      const fixed = parseJson(r.text);
+      for (const k of over) {
+        if (fixed[k] && fixed[k].length <= limit[k]) { out[k] = fixed[k]; fixes.push(`Shortened the ${k.replace('_', ' ')} to fit ${limit[k]} characters.`); }
+      }
+    } catch { /* leave as-is; the check below flags it */ }
+  }
+
+  if (store === 'ios' && out.keywords != null) {
+    const k = normalizeKeywordField(out.keywords, { title: out.title, subtitle: out.subtitle, appName: app.name, limit: 100 });
+    if (k.removed.length) fixes.push(`Removed from keywords because they're already in the name/subtitle: ${k.removed.join(', ')}.`);
+    if (k.dropped.length) fixes.push(`Dropped to fit 100 characters: ${k.dropped.join(', ')}.`);
+    out.keywords = k.value;
+  }
+  for (const key of ['promotional_text', 'description']) {
+    if (out[key] && out[key].length > limit[key]) { out[key] = fitText(out[key], limit[key]); fixes.push(`Trimmed the ${key.replace('_', ' ')} to ${limit[key]} characters.`); }
+  }
+
+  const snap = q.latestListingSnapshot(listing.id, country) || {};
+  const current = { title: snap.title, subtitle: snap.subtitle, short_description: snap.subtitle, description: snap.description };
+  const competitorNames = q.competitors(app.id, store, country).map((c) => c.title || c.name);
+  const targets = (out.targets || []).map((t) => t.term);
+  const fields = checkListing(store, out, { current, competitorNames, targets });
+  const alternatives = (out.alternatives || []).map((a) => checkListing(store, a, { competitorNames }));
+  return {
+    store, country, where: rules.where, fields, alternatives, targets: out.targets || [], notes: out.notes || '', fixes,
+    opportunities: keywordOpportunities(app.id, store, country).slice(0, 12), include_description: !!options.includeDescription,
+  };
 }
 
 export const tasks = {
   keywords: (appId, scope, opts) => run('keywords', appId, scope, opts),
-  metadata: (appId, scope, opts) => run('metadata', appId, scope, opts),
+  rewrite: (appId, scope, opts) => run('rewrite', appId, scope, opts),
   reviews: (appId, scope, opts) => run('reviews', appId, scope, opts),
   ask: (appId, scope, opts) => {
     if (!opts?.question?.trim()) throw new Error('Ask a question');
