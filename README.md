@@ -39,7 +39,7 @@ There are no accounts, no paid data APIs and no usage limits. Everything is stor
   - Windows: the LTS installer from [nodejs.org](https://nodejs.org)
   - Linux: [nodejs.org/en/download](https://nodejs.org/en/download) (or `nvm install --lts`)
 - **git** (to clone the repo). You can also download the ZIP from GitHub instead.
-- Optional: **[Claude Code](https://claude.com/claude-code)** logged in, or an **Anthropic API key**, for the Claude features.
+- Optional: the **[Claude Code](https://claude.com/claude-code) CLI** installed and logged in (the IDE extension alone isn't enough), or an **Anthropic API key**, for the Claude features.
 
 There's nothing to compile, no database server to install, and no other services.
 
@@ -132,8 +132,32 @@ absolute numbers.
 The tracker picks whichever of these it finds. No key is ever stored in the repo.
 
 **Option A: your Claude subscription, no API key (recommended).**
-Install [Claude Code](https://claude.com/claude-code) and run `claude` once in a terminal to log in. The
-tracker calls the `claude` CLI in headless mode, so usage comes out of your existing Claude plan.
+The tracker calls the `claude` CLI in headless mode, so usage comes out of your existing Claude plan. It needs
+the **command-line tool**: the Claude Code extension for VS Code/JetBrains and the Claude desktop app don't
+add a `claude` command to your terminal.
+
+1. Install the CLI with one of these:
+
+   ```bash
+   # macOS / Linux
+   curl -fsSL https://claude.ai/install.sh | bash
+   ```
+
+   ```powershell
+   # Windows (PowerShell)
+   irm https://claude.ai/install.ps1 | iex
+   ```
+
+   ```bash
+   # Any OS with Node (you already have it for the tracker)
+   npm install -g @anthropic-ai/claude-code
+   ```
+
+2. **Open a new terminal** so it picks up the new command, then check it with `claude --version`.
+3. Run `claude` once and log in. Type `/exit` when you're done.
+
+If you get `claude: command not found` or *"The term 'claude' is not recognized"*, see
+[Troubleshooting](#10-troubleshooting).
 
 **Option B: Anthropic API key (pay as you go).**
 Create a file called `.env` in the project folder (it's git-ignored) containing:
@@ -291,7 +315,8 @@ what you need:
 | `SyntaxError` / `node:sqlite` not found / `--env-file-if-exists` is not allowed | Your Node is too old. Install Node 22.13+ (`node -v`). |
 | `EADDRINUSE` | Port 4321 is taken. Run with `PORT=5000`, or stop the other process. |
 | "Claude: not connected" | Install Claude Code and run `claude` once to log in, or add `ANTHROPIC_API_KEY` to `.env`, then restart. |
-| Claude Code is installed but not detected | The `claude` command must be on your PATH for the terminal running `npm start`. Or set `ASO_CLAUDE_CLI=/full/path/to/claude` in `.env`. |
+| `claude: command not found` / *"The term 'claude' is not recognized"* | The Claude Code CLI isn't installed. The VS Code/JetBrains extension and the desktop app don't provide it. Install it (see [Connect your Claude](#5-connect-your-claude)), then open a new terminal. |
+| Claude Code is installed but not detected | The `claude` command must be on your PATH for the terminal running `npm start`. Open a new terminal after installing. The native installer puts it in `~/.local/bin` (Windows: `%USERPROFILE%\.local\bin`); add that folder to your PATH, or set `ASO_CLAUDE_CLI=/full/path/to/claude` in `.env` (Windows: `ASO_CLAUDE_CLI=C:\Users\<you>\.local\bin\claude.exe`). |
 | `403 Forbidden from itunes.apple.com` in the log | Apple's rate limit. The tracker waits and retries automatically. If it keeps happening, raise `ASO_REQUEST_GAP_MS` to `3000`. |
 | A keyword shows `–` everywhere | It isn't in the top 200 (iOS) / 250 (Play) results. Try a more specific long-tail phrase. |
 | Google Play rating shows `–` for a country | Play doesn't show a rating there yet (too few ratings in that country). |
