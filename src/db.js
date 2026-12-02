@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS rankings (
   checked_at       TEXT NOT NULL DEFAULT (datetime('now')),
   rank             INTEGER,   -- NULL = not found in the results checked
   checked_depth    INTEGER,   -- how many results were scanned
-  difficulty       INTEGER,   -- 0-100 heuristic from the top 10 results
+  difficulty       INTEGER,   -- 0-100 heuristic: top 10 strength relative to this listing
   top_apps         TEXT,      -- JSON: top 10 results
   competitor_ranks TEXT       -- JSON: {competitorId: rank|null}
 );

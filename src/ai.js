@@ -123,7 +123,7 @@ function parseJson(text) {
 // ---- context ------------------------------------------------------------------
 
 const SYSTEM = `You are an expert ASO consultant for indie app developers. Base advice only on the data given; never invent numbers.
-Data notes: rank 1 = top, "-" = not in the results checked; pop = search popularity 0-100 and diff = ranking difficulty 0-100 (both estimates).
+Data notes: rank 1 = top, "-" = not in the results checked; pop = search popularity 0-100 and diff = ranking difficulty 0-100 for this app vs the current top 10 (both estimates).
 Platform rules: iOS title 30, subtitle 30, keyword field 100 chars (comma-separated, no repeats of title/subtitle words). Google Play title 30, short description 80; the full description is indexed.
 Favour relevant keywords with high pop and low diff. Be concise: no preamble, no recap.`;
 

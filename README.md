@@ -122,7 +122,11 @@ App  (e.g. "Habit Tracker")
 - **Δ / 7d:** change since the previous check / since 7 days ago. `new` = entered the results, `out` = dropped out.
 - **Popularity (0–100):** an estimate based on store autocomplete. The fewer letters you have to type before the
   store suggests the term, the more it's searched. It's recalculated weekly, or on demand with *estimate*.
-- **Difficulty (0–100):** how entrenched the current top 10 are, based mainly on their rating counts.
+- **Difficulty (0–100):** how hard it is for *your* app to break into the current top 10. Each of those apps
+  is compared with your listing's rating count (and, less heavily, star rating) in that country: about 50 when
+  they have as many ratings as you, 75 at 10× more, 100 at 100× more. Your own app doesn't count against you
+  if it's already in the top 10. Until your listing has a rating count for that country, it falls back to the
+  top 10's absolute strength. It's recalculated on every rank check, so it drops as your app gains ratings.
 
 Popularity and difficulty are heuristics, as in every third-party ASO tool. Use them to compare keywords, not as
 absolute numbers.
