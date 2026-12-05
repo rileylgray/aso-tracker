@@ -154,6 +154,9 @@ td.term { font-weight: 550; cursor: pointer; white-space: nowrap; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 999px; padding: 3px 4px 3px 10px; background: var(--panel); font-size: 13px; }
 .chip button { border: 0; background: var(--accent-soft); color: var(--accent); border-radius: 999px; width: 20px; height: 20px; cursor: pointer; font-weight: 700; line-height: 1; }
+.chip.tracked { opacity: 0.6; }
+.chip.tracked button { background: transparent; color: var(--muted); cursor: default; }
+.chip button .spinner { width: 10px; height: 10px; vertical-align: 0; }
 
 .stars { color: #f59e0b; letter-spacing: 1px; }
 .dist { display: grid; grid-template-columns: 30px 1fr 40px; gap: 6px 10px; align-items: center; max-width: 360px; }
