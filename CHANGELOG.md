@@ -2,6 +2,12 @@
 
 All notable changes to this project are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+- Keyword ideas stay open after you track one, and ideas you already track are marked with ✓.
+- The Keywords and In top 10 counts in the app header now update when you add keywords from ideas or re-check
+  a rank.
+
 ## [1.1.0] - 2026-12-02
 
 - Keyword difficulty is now relative to your app: the top 10 are compared with your listing's rating count and
