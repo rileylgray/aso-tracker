@@ -228,7 +228,7 @@ async function renderApp(main, r) {
         <div class="kpi"><div class="label">Ratings</div><div class="value num">${fmt(s.rating_count)}</div></div>
         ${s.installs ? `<div class="kpi"><div class="label">Installs</div><div class="value">${esc(s.installs)}</div></div>` : ''}
         <div class="kpi"><div class="label">Version</div><div class="value">${esc(s.version || '–')}</div></div>
-        <div class="kpi"><div class="label">Keywords · ${cc.toUpperCase()}</div><div class="value">${app.keywords_by_country[cc] || 0}</div></div>
+        <div class="kpi"><div class="label">Keywords · ${cc.toUpperCase()}</div><div class="value" id="kpiKw">${app.keywords_by_country[cc] || 0}</div></div>
         <div class="kpi"><div class="label">In top 10</div><div class="value" id="kpiTop">–</div></div>
       </div>
     </div>
@@ -240,7 +240,7 @@ async function renderApp(main, r) {
     toast('Refreshing… this takes a moment per keyword');
     pollRefresh();
   };
-  api(`/apps/${app.id}/keywords?${ctx.qs}`).then((kws) => { const el = $('#kpiTop'); if (el) el.textContent = kws.filter((k) => k.rank && k.rank <= 10).length; }).catch(() => {});
+  api(`/apps/${app.id}/keywords?${ctx.qs}`).then(setKeywordKpis).catch(() => {});
 
   const fn = { keywords: tabKeywords, competitors: tabCompetitors, reviews: tabReviews, history: tabHistory, claude: tabClaude, settings: tabSettings }[r.tab] || tabKeywords;
   await fn($('#tab'), ctx);
@@ -251,9 +251,17 @@ async function renderApp(main, r) {
 const kwSort = { key: 'rank', dir: 1 };
 let kwIdeas = null; // { key, list }
 
+/** Header KPIs from the current listing + country's keywords; the keywords tab re-renders without the header. */
+function setKeywordKpis(kws) {
+  const kw = $('#kpiKw'), top = $('#kpiTop');
+  if (kw) kw.textContent = kws.length;
+  if (top) top.textContent = kws.filter((k) => k.rank && k.rank <= 10).length;
+}
+
 async function tabKeywords(el, ctx) {
   const { app, store: st, country: cc, qs } = ctx;
   const [kws, comps] = await Promise.all([api(`/apps/${app.id}/keywords?${qs}`), api(`/apps/${app.id}/competitors?${qs}`)]);
+  setKeywordKpis(kws);
   const sortVal = (k, key) => {
     const v = k[key];
     if (key === 'term') return v;
