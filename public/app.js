@@ -52,7 +52,7 @@ function toast(msg, error = false) {
 
 async function busy(btn, fn) {
   const label = btn?.innerHTML;
-  if (btn) { btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${label}`; }
+  if (btn) { btn.disabled = true; btn.innerHTML = btn.closest('.chip') ? '<span class="spinner"></span>' : `<span class="spinner"></span> ${label}`; }
   try { return await fn(); } catch (e) { toast(e.message, true); } finally { if (btn?.isConnected) { btn.disabled = false; btn.innerHTML = label; } }
 }
 
@@ -249,6 +249,7 @@ async function renderApp(main, r) {
 // ---- keywords tab ----------------------------------------------------------------
 
 const kwSort = { key: 'rank', dir: 1 };
+let kwIdeas = null; // { key, list }
 
 async function tabKeywords(el, ctx) {
   const { app, store: st, country: cc, qs } = ctx;
@@ -309,11 +310,12 @@ async function tabKeywords(el, ctx) {
     ${app.listings.length > 1 || many ? '<div class="card table-wrap" id="matrix"><h3>All platforms & countries</h3><p class="muted small"><span class="spinner"></span> Loading…</p></div>' : ''}
   </div>`;
 
-  const addTerms = (terms, btn, countries) => busy(btn, async () => {
+  const addTerms = (terms, btn, countries, keepIdeas = false) => busy(btn, async () => {
     const r = await api(`/apps/${app.id}/keywords`, { body: { terms, countries } });
     toast(`Tracking ${r.added} new keyword${r.added === 1 ? '' : 's'}`);
     await loadApps();
-    render();
+    if (keepIdeas) await tabKeywords(el, ctx);
+    else render();
   });
   const scopeCountries = () => ($('#kwScope')?.value === 'all' ? app.markets : [cc]);
   $('#addKw').onclick = (e) => { const v = $('#newKw').value.trim(); if (v) addTerms(v, e.currentTarget, scopeCountries()); };
@@ -322,15 +324,27 @@ async function tabKeywords(el, ctx) {
     try { sessionStorage.setItem('autorun', 'rewrite'); } catch { /* ignore */ }
     location.hash = appUrl(app.id, 'claude', st, cc);
   };
-  $('#ideasBtn').onclick = (e) => busy(e.currentTarget, async () => {
-    const ideas = await api(`/apps/${app.id}/keyword-ideas?${qs}`);
-    const chips = (list) => `<div class="chips">${list.map((i) => `<span class="chip" title="${esc(i.sources.join(', '))}">${esc(i.term)} <button data-idea="${esc(i.term)}" title="Track">+</button></span>`).join('')}</div>`;
+  const ideasKey = `${app.id}/${st}/${cc}`;
+  const tracked = new Set(kws.map((k) => k.term.toLowerCase()));
+  const showIdeas = () => {
+    const ideas = kwIdeas?.list || [];
+    const chip = (i) => {
+      const on = tracked.has(i.term.toLowerCase());
+      return `<span class="chip ${on ? 'tracked' : ''}" title="${esc(i.sources.join(', '))}">${esc(i.term)} ${on ? '<button disabled title="Already tracked">✓</button>' : `<button data-idea="${esc(i.term)}" title="Track">+</button>`}</span>`;
+    };
+    const chips = (list) => `<div class="chips">${list.map(chip).join('')}</div>`;
     const niche = ideas.filter((i) => i.niche);
     $('#ideas').innerHTML = ideas.length ? `<p class="small muted" style="margin:12px 0 8px">Click + to track in ${cc.toUpperCase()}. From your listing, ${STORE[st]} autocomplete${comps.length ? ' and competitor titles' : ''}. Hover for sources.</p>
       ${chips(ideas.filter((i) => !i.niche))}
       ${niche.length ? `<p class="small muted" style="margin:12px 0 8px"><b>Niche</b>: longer, specific searches people type. Less traffic, easier to rank.</p>${chips(niche)}` : ''}`
       : '<p class="small muted">No ideas yet. Refresh the app so its listing text is loaded, or track a keyword or competitor.</p>';
-    $('#ideas').querySelectorAll('[data-idea]').forEach((b) => { b.onclick = () => addTerms([b.dataset.idea], b, [cc]); });
+    $('#ideas').querySelectorAll('[data-idea]').forEach((b) => { b.onclick = () => addTerms([b.dataset.idea], b, [cc], true); });
+  };
+  if (kwIdeas?.key === ideasKey) showIdeas();
+  else kwIdeas = null;
+  $('#ideasBtn').onclick = (e) => busy(e.currentTarget, async () => {
+    kwIdeas = { key: ideasKey, list: await api(`/apps/${app.id}/keyword-ideas?${qs}`) };
+    showIdeas();
   });
 
   el.querySelectorAll('th[data-sort]').forEach((t) => { t.onclick = () => {
