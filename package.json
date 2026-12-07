@@ -1,6 +1,6 @@
 {
   "name": "aso-tracker",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Self-hosted App Store & Google Play keyword rank tracker with Claude built in. Runs locally, no accounts.",
   "type": "module",

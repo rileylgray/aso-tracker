@@ -2,7 +2,7 @@
 
 All notable changes to this project are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.1.1] - 2026-12-07
 
 - Keyword ideas stay open after you track one, and ideas you already track are marked with ✓.
 - The Keywords and In top 10 counts in the app header now update when you add keywords from ideas or re-check
