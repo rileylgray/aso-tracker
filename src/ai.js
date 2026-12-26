@@ -15,6 +15,7 @@ import os from 'node:os';
 import Anthropic from '@anthropic-ai/sdk';
 import { q } from './db.js';
 import { keywordOpportunities } from './tracker.js';
+import { performanceLine } from './performance.js';
 import { RULES, normalizeKeywordField, fitText, checkListing } from './listing.js';
 
 const MODEL = process.env.ASO_CLAUDE_MODEL || 'claude-opus-5-5';
@@ -178,7 +179,7 @@ function pickReviews(listingId, country, { max, chars, budget, lowFirst = false 
  * goes in; defaults suit a general question. Null/empty fields are dropped.
  */
 export function buildContext(appId, scope = {}, parts = {}) {
-  const p = { description: 800, keywords: true, competitors: true, reviews: { max: 15, chars: 220, budget: 3000 }, ...parts };
+  const p = { description: 800, keywords: true, competitors: true, reviews: { max: 15, chars: 220, budget: 3000 }, performance: true, ...parts };
   const { app, listing, store, country, listings, markets } = pickScope(appId, scope);
   const snap = q.latestListingSnapshot(listing.id, country) || {};
   const ctx = {
@@ -197,6 +198,7 @@ export function buildContext(appId, scope = {}, parts = {}) {
       installs: snap.installs || undefined,
     },
   };
+  if (p.performance) ctx.performance = performanceLine(listing, country);
   if (p.keywords) {
     ctx.keywords = q.keywords(appId, country, listing.id, store).map((k) => ({
       term: k.term, rank: k.rank, rank_7d: k.rank_7d_at ? k.rank_7d : undefined, pop: k.popularity ?? undefined, diff: k.difficulty ?? undefined,
@@ -221,6 +223,7 @@ export function contextText(ctx) {
   if (a.subtitle) lines.push(`SUBTITLE: ${a.subtitle}`);
   if (a.short_description) lines.push(`SHORT DESCRIPTION: ${a.short_description}`);
   if (a.description) lines.push(`DESCRIPTION: ${a.description}`);
+  if (ctx.performance) lines.push(ctx.performance);
   if (ctx.keywords) {
     lines.push(`\nKEYWORDS (term|rank|rank 7d ago|pop|diff):`);
     lines.push(...(ctx.keywords.length ? ctx.keywords.map((k) => `${k.term}|${v(k.rank)}|${v(k.rank_7d)}|${v(k.pop)}|${v(k.diff)}`) : ['(none tracked)']));
@@ -285,7 +288,7 @@ const KEYWORD_SCHEMA = {
 const TASKS = {
   keywords: {
     effort: 'medium', maxTokens: 8000, schema: KEYWORD_SCHEMA,
-    parts: { description: 1200, reviews: { max: 12, chars: 160, budget: 1600 } },
+    parts: { description: 1200, performance: false, reviews: { max: 12, chars: 160, budget: 1600 } },
     prompt: (c) => `${appSizeLine(c)}
 Suggest 20 NEW keywords (not in KEYWORDS) to target on ${c.app.store} ${c.app.country}, in the language people there search in.
 Match ambition to the app's size: a small app can't outrank apps with 10-100x its ratings, so favour specific long-tail phrases and niches
@@ -301,7 +304,7 @@ Keep each reason under 12 words.`,
     effort: 'medium', maxTokens: 10000,
     schema: (store, opts) => rewriteSchema(store, opts),
     // Keywords go in as the scored opportunity table instead of the plain list.
-    parts: (store) => ({ description: store === 'android' ? 3500 : 1500, keywords: false, reviews: { max: 6, chars: 140, budget: 700 } }),
+    parts: (store) => ({ description: store === 'android' ? 3500 : 1500, keywords: false, performance: false, reviews: { max: 6, chars: 140, budget: 700 } }),
     extra: (s) => opportunityTable(keywordOpportunities(s.app.id, s.store, s.country)),
     prompt: (c, _q, opts) => {
       const ios = c.app.store === 'App Store';
@@ -317,7 +320,7 @@ targets: each keyword you used and the field it's in. alternatives: 2 other ${io
   },
   reviews: {
     effort: 'low', maxTokens: 6000,
-    parts: { description: 0, competitors: false, reviews: { max: 120, chars: 280, budget: 14000, lowFirst: true } },
+    parts: { description: 0, competitors: false, performance: false, reviews: { max: 120, chars: 280, budget: 14000, lowFirst: true } },
     prompt: () => `Analyse REVIEWS (1-3★ are listed first). Markdown bullets under these headings: Sentiment (one line), Top complaints
 (ranked, with count and a short quote), What people love, Feature requests, Keyword ideas from reviewers' words, 3 next actions. Under 300 words.`,
   },

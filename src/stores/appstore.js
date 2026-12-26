@@ -66,6 +66,12 @@ export async function lookup(id, country = 'us') {
   };
 }
 
+/** The bundle ID (com.example.app), which is how Firebase knows an iOS app. */
+export async function bundleId(id, country = 'us') {
+  const data = await get(`https://itunes.apple.com/lookup?id=${encodeURIComponent(id)}&country=${country}&entity=software`);
+  return data.results?.[0]?.bundleId || null;
+}
+
 export async function reviews(id, country = 'us', pages = 3) {
   const out = [];
   for (let page = 1; page <= pages; page++) {

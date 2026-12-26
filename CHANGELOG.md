@@ -2,6 +2,16 @@
 
 All notable changes to this project are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+- New **Performance** tab: connect your own Firebase and/or AdMob to see new users, active users and ad revenue
+  under your keyword ranks, with listing and version changes marked. Works with either one or both, and shows only
+  what you use. Includes ad networks mediated through AdMob.
+- The country table in that tab also lists countries you don't track yet, with a button to start tracking them.
+- New users and ad revenue (28 days) in the Overview once connected, a `performance` MCP tool, and one summary line
+  for Claude's questions.
+- You sign in to Google once with your own keys. The sign-in is saved in `data/`, so it survives restarts.
+
 ## [1.1.1] - 2026-12-07
 
 - Keyword ideas stay open after you track one, and ideas you already track are marked with ✓.

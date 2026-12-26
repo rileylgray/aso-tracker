@@ -6,9 +6,10 @@
 A self-hosted App Store Optimization dashboard that runs on your own computer. It tracks keyword rankings
 for **as many apps as you like**, on **both the Apple App Store and Google Play**, in **any number of
 countries**, alongside your **competitors**. It also connects to **your own Claude** for keyword ideas,
-**ready-to-paste listing rewrites** and review analysis.
+**ready-to-paste listing rewrites** and review analysis, and to **your own Firebase and AdMob** to show whether better
+rankings bring in users and ad revenue. Both connections are optional.
 
-There are no accounts, no paid data APIs and no usage limits. Everything is stored in one SQLite file on your machine.
+There are no accounts to create, no paid data APIs and no usage limits. Everything is stored in one SQLite file on your machine.
 
 ![ASO Tracker keyword view: platform and country switchers, keyword ranks with popularity and difficulty, rank history chart and the current top 10](docs/screenshot.png)
 <sub>Keyword view (rank history in this screenshot is sample data).</sub>
@@ -23,12 +24,13 @@ There are no accounts, no paid data APIs and no usage limits. Everything is stor
 4. [How apps, platforms, countries, keywords and competitors fit together](#4-how-it-fits-together)
 5. [Connect your Claude](#5-connect-your-claude)
 6. [Use your data from Claude Code / Claude Desktop (MCP)](#6-use-your-data-from-claude-code--claude-desktop-mcp)
-7. [Keeping data up to date](#7-keeping-data-up-to-date)
-8. [Configuration](#8-configuration)
-9. [Updating, backups and resetting](#9-updating-backups-and-resetting)
-10. [Troubleshooting](#10-troubleshooting)
-11. [Where the data comes from](#11-where-the-data-comes-from)
-12. [Contributing](#12-contributing)
+7. [Connect Firebase and AdMob](#7-connect-firebase-and-admob)
+8. [Keeping data up to date](#8-keeping-data-up-to-date)
+9. [Configuration](#9-configuration)
+10. [Updating, backups and resetting](#10-updating-backups-and-resetting)
+11. [Troubleshooting](#11-troubleshooting)
+12. [Where the data comes from](#12-where-the-data-comes-from)
+13. [Contributing](#13-contributing)
 
 ---
 
@@ -66,7 +68,7 @@ Open **http://localhost:4321** in your browser. Stop the server with `Ctrl+C`. Y
 `data/aso-tracker.db`, so everything is still there the next time you run `npm start`.
 
 > Using a different port: `PORT=5000 npm start` (macOS/Linux) or `set PORT=5000 && npm start` (Windows cmd).
-> To keep settings permanently, see [Configuration](#8-configuration).
+> To keep settings permanently, see [Configuration](#9-configuration).
 
 ## 3. First-time walkthrough
 
@@ -95,6 +97,8 @@ Open **http://localhost:4321** in your browser. Stop the server with `Ctrl+C`. Y
    limits and rules, with a **Copy** button on every field. See [Rewrite listing](#rewrite-listing).
 8. **Try the rest of Claude.** In the **Claude** tab: *Suggest keywords*, *Analyse reviews*, or ask anything.
    See [Connect your Claude](#5-connect-your-claude).
+9. **See what your rankings bring in** (optional). Connect Firebase, AdMob or both in the **Performance** tab.
+   See [Connect Firebase and AdMob](#7-connect-firebase-and-admob).
 
 ## 4. How it fits together
 
@@ -114,6 +118,7 @@ App  (e.g. "Habit Tracker")
 | Popularity estimate | keyword (country) × platform |
 | Rating, rating count, version, title, subtitle | platform × country |
 | Reviews | platform × country (filterable to "all countries") |
+| New users, activity and ad revenue (optional) | platform × country × day |
 | Competitor metadata and ranks | competitor (platform) × country |
 
 **Metrics**
@@ -161,7 +166,7 @@ add a `claude` command to your terminal.
 3. Run `claude` once and log in. Type `/exit` when you're done.
 
 If you get `claude: command not found` or *"The term 'claude' is not recognized"*, see
-[Troubleshooting](#10-troubleshooting).
+[Troubleshooting](#11-troubleshooting).
 
 **Option B: Anthropic API key (pay as you go).**
 Create a file called `.env` in the project folder (it's git-ignored) containing:
@@ -232,8 +237,8 @@ To spend even less, set `ASO_CLAUDE_MODEL=claude-sonnet-5-5` (API) or `ASO_CLAUD
 The repo includes an MCP server (`src/mcp.js`) so Claude can query and manage your tracker directly. Its tools
 are: `list_apps`, `overview`, `get_app_overview`, `keyword_rank_history`, `search_store`, `add_keywords`,
 `remove_keyword`, `add_app`, `add_platform`, `add_country`, `add_competitor`, `keyword_ideas`,
-`listing_opportunities` (platform rules + scored keywords), `check_listing` (validate text you've written) and
-`refresh`.
+`listing_opportunities` (platform rules + scored keywords), `check_listing` (validate text you've written),
+`performance` (Firebase and AdMob numbers next to your ranks, if connected) and `refresh`.
 
 **Claude Code:** run `claude` inside the `aso-tracker` folder. It picks up `.mcp.json` automatically
 (approve it once). Then ask things like:
@@ -241,6 +246,7 @@ are: `list_apps`, `overview`, `get_app_overview`, `keyword_rank_history`, `searc
 - *"Which of my keywords dropped this week, on which platform and country?"*
 - *"Compare my iOS and Android ranks for 'habit tracker' in the US and UK."*
 - *"Find 10 long-tail keywords for Germany where the top 10 apps have under 1,000 ratings, and track them."*
+- *"Did my last subtitle change bring more new users or ad revenue in the US?"*
 - *"Start tracking my app in Canada and copy the US keywords."*
 - *"Write my Google Play listing for Germany around my best opportunities, and check it before showing me."*
 
@@ -260,7 +266,60 @@ are: `list_apps`, `overview`, `get_app_overview`, `keyword_rank_history`, `searc
 Restart Claude Desktop. The MCP server reads the same `data/aso-tracker.db`, so it works whether or not
 `npm start` is running.
 
-## 7. Keeping data up to date
+## 7. Connect Firebase and AdMob
+
+Optional. See whether better rankings actually bring in users and money: the **Performance** tab charts your
+**new users** (Firebase) and **ad revenue** (AdMob) under your keyword ranks, with every name, subtitle and version
+change marked. **Either one is enough.** The tab, the Overview and Settings only show what you use.
+
+![Performance tab: new users, daily active users, ad revenue and eCPM, with keywords in the top 10, new users and ad revenue charted on one timeline](docs/performance.png)
+<sub>Performance tab with both connected (sample data).</sub>
+
+It stays local. Your computer talks straight to Google with your own keys and read-only access, and the numbers go
+into the same SQLite file as everything else.
+
+**Set it up once (about 10 minutes):**
+
+1. **Pick or create a project** in the [Google Cloud console](https://console.cloud.google.com/projectcreate). It's
+   free, and it doesn't have to be your Firebase project.
+2. **Enable the APIs** for what you use:
+   - Firebase: [Google Analytics Data API](https://console.cloud.google.com/apis/library/analyticsdata.googleapis.com)
+     and [Google Analytics Admin API](https://console.cloud.google.com/apis/library/analyticsadmin.googleapis.com)
+   - AdMob: [AdMob API](https://console.cloud.google.com/apis/library/admob.googleapis.com)
+3. **Set up the sign-in screen** in [Google Auth Platform](https://console.cloud.google.com/auth/overview): any app
+   name, audience **External**. Then, under [Audience](https://console.cloud.google.com/auth/audience), click
+   **Publish app** so the status is **In production**. Don't skip this: while it says *Testing*, Google signs you
+   out every 7 days.
+4. **Create your keys:** [Clients](https://console.cloud.google.com/auth/clients) → *Create client* → type
+   **Desktop app**. Put both values in a file called `.env` in the `aso-tracker` folder and restart:
+
+   ```
+   GOOGLE_CLIENT_ID=...
+   GOOGLE_CLIENT_SECRET=...
+   ```
+5. **Sign in:** open any app → **Performance**, tick what you use and click **Connect Google**. Do this in a browser
+   on the computer running the tracker, with the Google account that can see your Firebase and AdMob apps. Google
+   will say it hasn't verified the app. That's expected, because the app is your own: choose *Advanced* → *Go to …*,
+   and leave the boxes ticked.
+
+Your apps are matched automatically by store ID, package name or bundle ID, and the last 180 days are filled in. If
+one isn't matched (usually an AdMob app that isn't linked to its store listing), pick it in **Settings → Google data**.
+
+**You stay signed in.** The sign-in is saved in `data/google-signin.json`, so restarting the tracker or your computer
+doesn't sign you out, and `npm run refresh` and the MCP server use it too. Google can still end it, for example if you
+remove the app's access from your Google account; the Performance tab then shows a **Sign in again** button. To remove it yourself, use **Settings → Google data → Disconnect**.
+
+**Reading the numbers**
+
+- **New users** are first opens counted by Firebase, not store downloads.
+- **Daily active users** and the two *per user* figures are daily averages.
+- **Ad revenue** is AdMob's estimate in your AdMob currency. It includes the other ad networks you run through AdMob
+  mediation, but not networks you use outside AdMob.
+- Numbers run up to yesterday, and Google can still adjust the last 3 days. They're fetched again on every refresh.
+- Google doesn't report which keyword brought someone in, so treat matching timing as a hint, not proof.
+- The keyword chart joins in once you have a week of rank checks.
+
+## 8. Keeping data up to date
 
 - **While `npm start` is running** it refreshes everything every 24 hours, and on launch if a refresh is overdue.
   You can also click **Refresh all** (top right) or **Refresh** on one app.
@@ -283,7 +342,7 @@ Rankings move during the day, so checking at the same time daily gives the clean
 keyword needs one search per platform, plus a weekly popularity estimate (a handful of autocomplete requests).
 Roughly: 30 keywords × 2 platforms × 2 countries takes a few minutes.
 
-## 8. Configuration
+## 9. Configuration
 
 Everything works with no configuration. To change something, copy `.env.example` to `.env` and uncomment
 what you need:
@@ -296,6 +355,7 @@ what you need:
 | `ASO_CLAUDE_EFFORT` | per task | Force one effort for every task: `low`, `medium` or `high` |
 | `ASO_AI_CACHE_HOURS` | `24` | Reuse an identical earlier Claude answer for this long; `0` turns reuse off |
 | `ASO_CLAUDE_CLI_MODEL` | CLI default | Model alias for Claude Code, e.g. `sonnet` or `opus` |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | – | Your own Google keys, for [Firebase and AdMob](#7-connect-firebase-and-admob) |
 | `PORT` | `4321` | Web server port |
 | `HOST` | `127.0.0.1` | Set `0.0.0.0` to open it to your LAN (it has no login, so never expose it to the internet) |
 | `ASO_REFRESH_HOURS` | `24` | Auto-refresh interval while running; `0` turns it off |
@@ -303,16 +363,17 @@ what you need:
 | `ASO_REQUEST_GAP_MS` | `1500` | Minimum gap between requests to the same store |
 | `ASO_PLAY_LANG` | per country | Force one Google Play language everywhere (by default DE uses `de`, FR uses `fr`, …) |
 
-## 9. Updating, backups and resetting
+## 10. Updating, backups and resetting
 
 - **Update:** `git pull && npm install`, then restart. Your data in `data/` is kept.
 - **Back up:** copy `data/aso-tracker.db` while the server is stopped.
-- **Move to another computer:** copy the `data/` folder across.
+- **Move to another computer:** copy the `data/` folder across. If you connected Google, that includes your saved
+  sign-in, so don't share the folder with anyone.
 - **Start over:** stop the server and delete the `data/` folder.
 
-`.env` and `data/` are git-ignored, so your keys and tracking data never end up on GitHub.
+`.env` and `data/` are git-ignored, so your keys, Google sign-in and tracking data never end up on GitHub.
 
-## 10. Troubleshooting
+## 11. Troubleshooting
 
 | Problem | Fix |
 |---|---|
@@ -324,16 +385,27 @@ what you need:
 | `403 Forbidden from itunes.apple.com` in the log | Apple's rate limit. The tracker waits and retries automatically. If it keeps happening, raise `ASO_REQUEST_GAP_MS` to `3000`. |
 | A keyword shows `–` everywhere | It isn't in the top 200 (iOS) / 250 (Play) results. Try a more specific long-tail phrase. |
 | Google Play rating shows `–` for a country | Play doesn't show a rating there yet (too few ratings in that country). |
+| Google: `redirect_uri_mismatch` | Your Google client isn't of type **Desktop app**. Create one that is and update `.env`. |
+| "Google signed you out" every week | Your Google app is still in *Testing*. Set it to **In production** ([step 3](#7-connect-firebase-and-admob)), then sign in once more. |
+| Google: "Access blocked" when signing in | The app is in *Testing* and your account isn't a test user. Set it to **In production**. |
+| "The … API is turned off in your Google Cloud project" | Enable it ([step 2](#7-connect-firebase-and-admob)), wait a few minutes, then click **Refresh**. |
+| "Not matched" in the Performance tab | Pick the app in **Settings → Google data**. If it isn't listed, check you signed in with the right Google account. |
+| Ad revenue is lower than expected | Revenue from ad networks outside AdMob isn't included. |
 | Icons don't load | They come from Apple/Google image servers, so they need an internet connection. |
 
-## 11. Where the data comes from
+## 12. Where the data comes from
 
-All sources are public and need no credentials:
+Store data comes from public sources and needs no credentials:
 
 - **App Store:** Apple's iTunes Search/Lookup API (search order and metadata), the customer-reviews RSS feed,
   the search-hints (autocomplete) endpoint, and the public app page (for the subtitle, which the API doesn't return).
 - **Google Play:** the [`google-play-scraper`](https://github.com/facundoolano/google-play-scraper) package,
   queried per country in that country's language.
+
+If you connect Google, your own numbers come from Google's official APIs with read-only access:
+
+- **Firebase:** the Google Analytics Data API (numbers) and Admin API (to list your apps).
+- **AdMob:** the AdMob API's mediation report, which covers AdMob and the ad networks you mediate through it.
 
 Good to know:
 
@@ -344,7 +416,7 @@ Good to know:
 - The stores only expose recent reviews (Apple: last ~500 per country; Play: newest ~150 per fetch), so your
   review archive grows the longer the tracker runs.
 
-## 12. Contributing
+## 13. Contributing
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md);
 changes between versions are in the [CHANGELOG](CHANGELOG.md). In short: fork, branch, run `npm test`,
@@ -361,6 +433,8 @@ src/tracker.js        apps / platforms / countries / competitors, rank checks, m
 src/stores/           App Store + Google Play connectors
 src/ai.js             Claude (API or Claude Code CLI) + ASO prompts
 src/listing.js        store field limits, policy rules and listing checks
+src/google.js         optional Firebase + AdMob: sign-in, app matching, daily numbers
+src/performance.js    lines those numbers up with ranks and listing changes
 src/mcp.js            MCP server for Claude Code / Desktop
 src/cli.js            npm run refresh / report
 src/db.js             SQLite schema + queries (node:sqlite, nothing to compile)

@@ -3,6 +3,8 @@
 import { q, appDetail } from './db.js';
 import * as appstore from './stores/appstore.js';
 import * as playstore from './stores/playstore.js';
+import * as google from './google.js';
+import { recentNumbers } from './performance.js';
 
 const STORES = { ios: appstore, android: playstore };
 export const STORE_NAMES = { ios: 'App Store', android: 'Google Play' };
@@ -67,6 +69,7 @@ export async function createApp({ inputs, countries = ['us'], name }) {
   for (const l of q.listings(appId)) {
     for (const c of markets) await refreshReviews(l.id, c).catch((e) => log('reviews', e.message));
   }
+  google.sync({ onlyAppId: appId }).catch((e) => log('google', e.message)); // in the background; no-op unless connected
   return appDetail(appId);
 }
 
@@ -84,6 +87,7 @@ export async function addListing(appId, input) {
     await refreshReviews(listingId, c).catch((e) => log('reviews', e.message));
   }
   for (const k of q.keywordsByApp(appId)) await checkKeyword(k.id, { listingIds: [listingId] }).catch((e) => log('rank', e.message));
+  google.sync({ onlyAppId: appId }).catch((e) => log('google', e.message));
   return appDetail(appId);
 }
 
@@ -457,6 +461,7 @@ export function overview() {
   for (const a of q.apps()) {
     const markets = q.markets(a.id);
     for (const l of q.listings(a.id)) {
+      const recent = recentNumbers(l);
       for (const c of markets) {
         const kws = q.keywords(a.id, c, l.id, l.store);
         const snap = q.latestListingSnapshot(l.id, c);
@@ -469,6 +474,7 @@ export function overview() {
           top50: kws.filter((k) => k.rank && k.rank <= 50).length,
           up: kws.filter((k) => moved(k) > 0).length,
           down: kws.filter((k) => moved(k) < 0).length,
+          ...recent?.(c),
           movers: kws.filter((k) => moved(k)).map((k) => ({ term: k.term, rank: k.rank, rank_7d: k.rank_7d, delta: moved(k) })),
         });
       }
@@ -495,6 +501,10 @@ export function refreshAll({ onlyAppId } = {}) {
   state.promise = (async () => {
     const errors = [];
     const apps = q.apps().filter((a) => !onlyAppId || a.id === Number(onlyAppId));
+    if (google.status().connected) { // quick, so it goes before the slow store checks
+      state.progress = 'Firebase and AdMob numbers';
+      errors.push(...await google.sync({ onlyAppId }).catch((e) => [e.message]));
+    }
     for (const app of apps) {
       const markets = q.markets(app.id);
       const listings = q.listings(app.id);
