@@ -2,7 +2,8 @@
 // listing in one country. Everything works with either source on its own:
 // `sources` says which ones this listing has, and callers show only those.
 import { q, METRICS } from './db.js';
-import { addDays, status, currency } from './google.js';
+import { addDays, yesterday, status, currency } from './google.js';
+import { project } from './projection.js';
 
 /** This listing's sources that have any numbers, and the last day they all cover. */
 function coverage(listingId) {
@@ -71,6 +72,53 @@ function listingChanges(listing, country, from, to) {
   return [...byDay].map(([date, labels]) => ({ date, label: labels.join(', ') }));
 }
 
+// What gets projected: the daily column behind each figure. Averages are shown per day, not added up.
+const PROJECTED = {
+  new_users: { source: 'firebase', col: 'new_users' },
+  daily_active: { source: 'firebase', col: 'active_users', average: true },
+  revenue: { source: 'admob', col: 'revenue' },
+  impressions: { source: 'admob', col: 'impressions' },
+};
+const AHEAD = 28;
+const lastDayOf = (month) => { const [y, m] = month.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
+
+/**
+ * The next 28 days per figure, and where the current month is heading, if things
+ * carry on as they are. null when the numbers are too old to project from.
+ */
+function projections(listing, country, { sources, to, first }) {
+  if (to < addDays(yesterday(), -3)) return null;
+  const start = addDays(to, -185); // the method looks at up to 180 days
+  const rows = new Map(q.dailyMetrics(listing.id, country, start, to).map((r) => [r.date, r]));
+  const dates = Array.from({ length: 186 }, (_, i) => addDays(start, i));
+  const month = addDays(to, 1).slice(0, 7), lastMonth = addDays(`${month}-01`, -1).slice(0, 7);
+  const daysLeft = Math.round((Date.parse(lastDayOf(month)) - Date.parse(to)) / 86400e3);
+
+  const figures = {};
+  for (const [key, { source, col, average }] of Object.entries(PROJECTED)) {
+    if (!sources.includes(source)) continue;
+    const values = dates.map((d) => rows.get(d)?.[col] ?? 0);
+    const total = (match) => dates.reduce((t, d, i) => (match(d) ? t + values[i] : t), 0);
+    const p = project(values, AHEAD);
+    if (!p.total) { figures[key] = p; continue; } // { missing } or { erratic }
+    const per = average ? AHEAD : 1;
+    figures[key] = {
+      value: p.total.value / per, low: p.total.low / per, high: p.total.high / per,
+      last: total((d) => d > addDays(to, -AHEAD)) / per,
+      shift: p.shift, history: values.slice(-AHEAD), daily: p.daily,
+    };
+    const rest = average ? {} : project(values, daysLeft);
+    if (rest.total) {
+      const soFar = total((d) => d.startsWith(month));
+      figures[key].month = {
+        month, value: soFar + rest.total.value, low: soFar + rest.total.low, high: soFar + rest.total.high,
+        last_month: first[source] <= `${lastMonth}-01` ? total((d) => d.startsWith(lastMonth)) : null,
+      };
+    }
+  }
+  return { days: AHEAD, history_from: addDays(to, 1 - AHEAD), figures };
+}
+
 /** Everything the Performance tab shows. `sources` is empty when there's nothing to show yet. */
 export function performance(listing, country, days = 28) {
   const { sources, to, first } = coverage(listing.id);
@@ -106,6 +154,7 @@ export function performance(listing, country, days = 28) {
     rank_since: ranks.first,
     series, countries,
     changes: listingChanges(listing, country, from, to),
+    projection: projections(listing, country, { sources, to, first }),
   };
 }
 
@@ -133,5 +182,9 @@ export function performanceLine(listing, country) {
     const change = p.previous[k] ? Math.round((p.totals[k] / p.previous[k] - 1) * 100) : null;
     return `${label} ${p.totals[k].toFixed(dp)}${k === 'revenue' || k === 'ecpm' ? ` ${p.currency}` : ''}${change != null ? ` (${change >= 0 ? '+' : ''}${change}%)` : ''}`;
   });
-  return `LAST 28 DAYS to ${p.to} (change vs previous 28): ${parts.join(', ')}`;
+  const next = ['new_users', 'revenue'].filter((k) => p.projection?.figures[k]?.value).map((k) => {
+    const f = p.projection.figures[k];
+    return `${LABELS[k][0]} ~${Math.round(f.value)} (likely ${Math.round(f.low)}-${Math.round(f.high)})`;
+  });
+  return `LAST 28 DAYS to ${p.to} (change vs previous 28): ${parts.join(', ')}${next.length ? `\nNEXT 28 DAYS if things carry on: ${next.join(', ')}` : ''}`;
 }

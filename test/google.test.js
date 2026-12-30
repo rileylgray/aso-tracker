@@ -159,6 +159,37 @@ test('matches can be changed or switched off by hand', async () => {
   assert.throws(() => google.chooseLink(appId, 'ios', 'admob', IDS.adAndroid), /isn't on the connected/);
 });
 
+test('projections: next 28 days and this month, for whichever source is there', async () => {
+  await reset();
+  await connect({ noFirebase: true });
+  const to = google.yesterday();
+  let { projection } = performance(listing(ios), 'us', 7);
+  assert.deepEqual(Object.keys(projection.figures), ['revenue', 'impressions'], 'only what the source has');
+  const r = projection.figures.revenue;
+  assert.equal(Math.round(r.value), 280);
+  assert.equal(Math.round(r.last), 280);
+  assert.equal(r.history.length + r.daily.length, 56);
+  const month = google.addDays(to, 1).slice(0, 7), [y, m] = month.split('-').map(Number);
+  assert.equal(r.month.month, month);
+  assert.equal(Math.round(r.month.value), 10 * new Date(Date.UTC(y, m, 0)).getUTCDate(), 'days so far + the rest');
+  assert.equal(r.month.last_month, 10 * new Date(Date.UTC(y, m - 1, 0)).getUTCDate());
+  assert.match(performanceLine(listing(ios), 'us'), /NEXT 28 DAYS if things carry on: ad revenue ~280 \(likely \d+-\d+\)/);
+
+  await reset();
+  await connect({ noAdmob: true });
+  ({ projection } = performance(listing(ios), 'us', 28));
+  assert.deepEqual(Object.keys(projection.figures), ['new_users', 'daily_active']);
+  assert.equal(Math.round(projection.figures.daily_active.value), 100, 'an average per day, not a sum');
+  assert.equal(projection.figures.daily_active.month, undefined);
+
+  db.prepare('DELETE FROM daily_metrics WHERE date < ?').run(google.addDays(to, -29));
+  assert.deepEqual(performance(listing(ios), 'us', 28).projection.figures.new_users, { missing: 50 });
+  db.prepare('UPDATE google_links SET synced_to = ?').run(google.addDays(to, -10));
+  assert.equal(performance(listing(ios), 'us', 28).projection, null, 'nothing is projected from old numbers');
+  await reset();
+  await connect();
+});
+
 test('ranks and listing changes line up with the numbers', async () => {
   const to = google.yesterday();
   const at = (n) => `${google.addDays(to, -n)} 12:00:00`;

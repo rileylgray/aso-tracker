@@ -535,7 +535,8 @@ async function tabPerformance(el, ctx) {
       <div id="perfChart"></div>
       <p class="small muted" style="margin:12px 0 0">${withRanks ? 'Changes to your listing are marked from History. Timing is a hint, not proof: Google doesn\'t say which keyword brought someone in.'
         : app.keywords_by_country[cc] ? 'Your keyword ranks join this chart after a week of daily checks.' : `Track keywords in ${esc(countryName(cc))} and their ranks join this chart after a week.`}</p>
-    </div>` : `<div class="card">No ${L.nothing} from ${esc(countryName(cc))} on ${STORE[st]} in this period.${p.countries.length ? ' Here\'s where they do come from.' : ''}</div>`}
+    </div>
+    ${projectionCard(p, L.charts)}` : `<div class="card">No ${L.nothing} from ${esc(countryName(cc))} on ${STORE[st]} in this period.${p.countries.length ? ' Here\'s where they do come from.' : ''}</div>`}
     ${p.countries.length ? `<div class="card table-wrap"><h2>${L.table}</h2>
       ${gap ? `<p style="margin:4px 0 0">${esc(countryName(gap.country))} is your #${gap.position} country for ${p.main === 'revenue' ? 'ad revenue' : 'new users'}, and you don't track it yet.</p>` : ''}
       <table class="figures" style="margin-top:8px"><thead><tr><th>Country</th>${L.tiles.map((k) => `<th title="${FIGURES[k].title || ''}">${FIGURES[k].short || FIGURES[k].label}</th>`).join('')}<th title="At the latest rank check">In top 10 now</th></tr></thead>
@@ -554,6 +555,31 @@ async function tabPerformance(el, ctx) {
     toast(`Now tracking ${countryName(country)}. Add keywords to see your ranks there.`);
   }); });
   if (p.has_data) drawTimeline($('#perfChart'), $('#perfRead'), p, plots);
+  el.querySelectorAll('[data-outlook]').forEach((box) => drawOutlook(box, p, box.dataset.outlook));
+}
+
+/** A round number just above `max` for the top of an axis. */
+function axisTop(max) {
+  const unit = 10 ** Math.floor(Math.log10(max));
+  return [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((m) => m * unit).find((v) => v >= max - 1e-9);
+}
+const axisLabel = (top, k, currency) => (k === 'revenue' ? money(top, currency, top < 10 ? 2 : 0) : fmt(top));
+/** Step through the days of a chart by mouse, touch or arrow keys. `show(day, moving)` draws the readout. */
+function pickDays(hit, n, show) {
+  const cursor = $('.cursor', hit);
+  let day = n - 1;
+  const go = (i, moving) => {
+    day = Math.max(0, Math.min(n - 1, i));
+    cursor.hidden = !moving;
+    cursor.style.left = `${(day / (n - 1)) * 100}%`;
+    const text = show(day, moving);
+    hit.setAttribute('aria-valuenow', day);
+    hit.setAttribute('aria-valuetext', text);
+  };
+  go(n - 1, false);
+  hit.onpointermove = (e) => { const b = hit.getBoundingClientRect(); go(Math.round(((e.clientX - b.left) / b.width) * (n - 1)), true); };
+  hit.onpointerleave = hit.onblur = () => go(n - 1, false);
+  hit.onkeydown = (e) => { const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (step) { e.preventDefault(); go(day + step, true); } };
 }
 
 /** Small charts stacked on one shared timeline, with listing changes marked across all of them. */
@@ -561,21 +587,16 @@ function drawTimeline(box, read, p, plots) {
   const n = p.series.length;
   const x = (i) => (i / (n - 1)) * 100;
   const print = (k, v) => (v == null ? '–' : k === 'revenue' ? money(v, p.currency) : fmt(v));
-  const axisTop = (k) => {
-    const max = Math.max(...p.series.map((d) => d[k] || 0), k === 'revenue' ? 0.01 : 5);
-    const unit = 10 ** Math.floor(Math.log10(max));
-    return [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((m) => m * unit).find((v) => v >= max - 1e-9);
-  };
   const changes = p.changes.map((c) => ({ ...c, i: daysBetween(p.from, c.date) }));
   box.innerHTML = `<div class="tl-labels"></div>
     <div class="tl">${plots.map(([name, k]) => {
-      const top = axisTop(k);
+      const top = axisTop(Math.max(...p.series.map((d) => d[k] || 0), k === 'revenue' ? 0.01 : 5));
       // A gap (no rank check yet) starts a new piece of line instead of dropping to zero.
       const pieces = [];
       p.series.forEach((d, i) => { if (d[k] == null) return; if (!i || p.series[i - 1][k] == null) pieces.push([]); pieces.at(-1).push([x(i) * 10, 100 - (d[k] / top) * 100]); });
       const line = pieces.map((pts) => `M${pts.map((q) => q.map((v) => v.toFixed(1)).join(' ')).join('L')}`).join('');
       const area = pieces.map((pts) => `M${pts[0][0].toFixed(1)} 100L${pts.map((q) => q.map((v) => v.toFixed(1)).join(' ')).join('L')}L${pts.at(-1)[0].toFixed(1)} 100Z`).join('');
-      return `<div class="tl-name">${name}</div><div class="tl-plot"><div class="tl-axis num" aria-hidden="true"><span>${esc(k === 'revenue' ? money(top, p.currency, top < 10 ? 2 : 0) : fmt(top))}</span><span>0</span></div>
+      return `<div class="tl-name">${name}</div><div class="tl-plot"><div class="tl-axis num" aria-hidden="true"><span>${esc(axisLabel(top, k, p.currency))}</span><span>0</span></div>
         <svg viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="${name}, ${shortDay(p.from)} to ${shortDay(p.to)}, ending at ${esc(print(k, p.series.at(-1)[k]))}">
           <path class="grid" d="M0 0H1000M0 100H1000"/><path class="area" d="${area}"/><path class="line" d="${line}"/></svg></div>`;
     }).join('')}
@@ -583,7 +604,7 @@ function drawTimeline(box, read, p, plots) {
     </div>
     <div class="tl-ticks small muted" aria-hidden="true">${[0, 0.25, 0.5, 0.75, 1].map((f) => `<span>${shortDay(p.series[Math.round(f * (n - 1))].date)}</span>`).join('')}</div>`;
 
-  const hit = $('.tl-hit', box), cursor = $('.cursor', box), labels = $('.tl-labels', box);
+  const hit = $('.tl-hit', box), labels = $('.tl-labels', box);
   // Two rows of labels; ones that would overlap are left to the readout.
   const layLabels = () => {
     const width = hit.clientWidth, taken = [[], []];
@@ -601,23 +622,76 @@ function drawTimeline(box, read, p, plots) {
   new ResizeObserver(layLabels).observe(hit);
   layLabels();
 
-  let day = n - 1;
-  const show = (i, moving) => {
-    day = Math.max(0, Math.min(n - 1, i));
+  pickDays(hit, n, (day, moving) => {
     const d = p.series[day];
     const parts = plots.map(([, k]) => (k === 'top10' ? `${print(k, d[k])} in top 10` : `${print(k, d[k])} ${Object.values(FIGURES).find((f) => f.daily?.[1] === k).daily[2]}`.trim()));
     const what = changes.find((c) => c.i === day);
     read.innerHTML = `<b>${shortDay(d.date)}</b> · ${esc(parts.join(' · '))}${what && moving ? ` · ${esc(what.label)}` : ''}`;
-    hit.setAttribute('aria-valuenow', day);
-    hit.setAttribute('aria-valuetext', read.textContent);
-    cursor.hidden = !moving;
-    cursor.style.left = `${x(day)}%`;
-  };
-  show(n - 1, false);
-  hit.onpointermove = (e) => { const b = hit.getBoundingClientRect(); show(Math.round(((e.clientX - b.left) / b.width) * (n - 1)), true); };
-  hit.onpointerleave = () => show(n - 1, false);
-  hit.onkeydown = (e) => { const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (step) { e.preventDefault(); show(day + step, true); } };
-  hit.onblur = () => show(n - 1, false);
+    return read.textContent;
+  });
+}
+
+// ---- projection card: the next 28 days for the two charted figures ----
+
+/** Projections are estimates, so no false precision: 2,853 → 2,850, $1,312.40 → $1,310. */
+const approx = (k, v, currency) => {
+  const r = Number(v.toPrecision(v < 100 ? 2 : 3));
+  return k === 'revenue' ? money(r, currency, r < 10 ? 2 : 0) : fmt(Math.round(r));
+};
+const monthName = (m) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString(undefined, { month: 'long', timeZone: 'UTC' });
+
+function projectionCard(p, keys) {
+  if (!p.projection) return '';
+  const { figures } = p.projection, cur = p.currency;
+  const ready = keys.filter((k) => figures[k]?.value != null);
+  // Figures that can't be projected yet get one line each, so they never leave a hole in the card.
+  const waiting = keys.filter((k) => !ready.includes(k)).map((k) => `<p class="${ready.length ? 'small ' : ''}muted" style="margin:${ready.length ? 16 : 4}px 0 0">${FIGURES[k].label}: ${figures[k].missing
+    ? `projections start in ${figures[k].missing === 1 ? 'a day' : `about ${figures[k].missing} days`}, once there are 80 days of numbers to learn from.`
+    : 'too up and down lately to project.'}</p>`).join('');
+  if (!ready.length) return `<div class="card"><h2>Next 28 days</h2>${waiting}</div>`;
+  return `<div class="card"><h2>Next 28 days, if things carry on as they are</h2>
+    <div class="outlook">${ready.map((k) => {
+      const f = figures[k];
+      const d = f.last ? Math.round((f.value / f.last - 1) * 100) : null;
+      const change = d == null ? '' : d ? `<span class="delta ${d > 0 ? 'up' : 'down'}"><b>${d > 0 ? '▲' : '▼'} ${Math.abs(d)}%</b></span> vs last 28 days` : '<b>No change</b> vs last 28 days';
+      const m = f.month;
+      return `<div><div class="muted">${FIGURES[k].label}</div>
+        <div class="value">about ${esc(approx(k, f.value, cur))}</div>
+        <div class="small muted">Likely ${esc(approx(k, f.low, cur))} to ${esc(approx(k, f.high, cur))}${change && ` · ${change}`}</div>
+        <div data-outlook="${k}"></div>
+        ${f.shift ? `<p class="small" style="margin:10px 0 0">These numbers ${f.shift === 'up' ? 'rose' : 'dropped'} recently. The range runs from going back to normal to staying ${f.shift === 'up' ? 'up' : 'down'}.</p>` : ''}
+        ${m ? `<p class="small" style="margin:10px 0 0"><b>${monthName(m.month)}</b> is on track for about <b>${esc(approx(k, m.value, cur))}</b>${m.last_month ? `<span class="muted"> (${monthName(addMonths(m.month, -1))}: ${esc(approx(k, m.last_month, cur))})</span>` : ''}</p>` : ''}</div>`;
+    }).join('')}</div>
+    ${waiting}
+    <p class="small muted" style="margin:16px 0 0">Based on your recent level, trend and weekday pattern. The range comes from replaying the same method on your past, and real totals should land inside it about 4 times in 5. It can't foresee new releases, rank jumps or yearly swings, such as ad prices dropping in January.</p></div>`;
+}
+const addMonths = (m, n) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7); };
+
+/** The last 28 days as a line, the next 28 dashed, with the likely range for a single day shaded. */
+function drawOutlook(box, p, k) {
+  const f = p.projection.figures[k], past = f.history.length, n = past + f.daily.length;
+  const date = (i) => new Date(Date.parse(p.projection.history_from) + i * 86400e3).toISOString().slice(0, 10);
+  const top = axisTop(Math.max(...f.history, ...f.daily.map((d) => d.high), k === 'revenue' ? 0.01 : 5));
+  const at = (i, v) => `${((i / (n - 1)) * 1000).toFixed(1)} ${(100 - (v / top) * 100).toFixed(1)}`;
+  const now = at(past - 1, f.history.at(-1)); // the projection starts from the last real day
+  const days = f.daily.map((d, i) => ({ ...d, i: past + i }));
+  const seam = ((past - 1) / (n - 1)) * 100;
+  box.innerHTML = `<div class="tl" style="margin-top:12px"><div class="tl-plot"><div class="tl-axis num" aria-hidden="true"><span>${esc(axisLabel(top, k, p.currency))}</span><span>0</span></div>
+      <svg viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="${FIGURES[k].daily[0]}, the last 28 days and the next 28 projected">
+        <path class="grid" d="M0 0H1000M0 100H1000"/>
+        <path class="area" d="M${now}L${days.map((d) => at(d.i, d.high)).join('L')}L${days.toReversed().map((d) => at(d.i, d.low)).join('L')}Z"/>
+        <path class="line" d="M${f.history.map((v, i) => at(i, v)).join('L')}"/><path class="line ahead" d="M${now}L${days.map((d) => at(d.i, d.value)).join('L')}"/></svg></div>
+      <div class="tl-hit" tabindex="0" role="slider" aria-label="Day" aria-valuemin="0" aria-valuemax="${n - 1}"><i style="left:${seam}%"></i><i class="cursor" hidden></i></div></div>
+    <div class="tl-ticks small muted" aria-hidden="true"><span>${shortDay(date(0))}</span><span>${shortDay(date(past - 1))}</span><span>${shortDay(date(n - 1))}</span></div>
+    <div class="small num outlook-read" aria-live="polite"></div>`;
+  const read = $('.outlook-read', box);
+  const one = (v) => (k === 'revenue' ? money(v, p.currency) : whole(v));
+  pickDays($('.tl-hit', box), n, (i, moving) => {
+    const d = f.daily[i - past];
+    read.innerHTML = !moving ? '<span class="muted">Dashed: projected. Shaded: likely range for a single day.</span>'
+      : `<b>${shortDay(date(i))}</b> · ${esc(d ? `about ${approx(k, d.value, p.currency)}, likely ${approx(k, d.low, p.currency)} to ${approx(k, d.high, p.currency)}` : one(f.history[i]))}`;
+    return read.textContent;
+  });
 }
 
 const APIS = {

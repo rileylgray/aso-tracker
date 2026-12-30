@@ -238,7 +238,7 @@ The repo includes an MCP server (`src/mcp.js`) so Claude can query and manage yo
 are: `list_apps`, `overview`, `get_app_overview`, `keyword_rank_history`, `search_store`, `add_keywords`,
 `remove_keyword`, `add_app`, `add_platform`, `add_country`, `add_competitor`, `keyword_ideas`,
 `listing_opportunities` (platform rules + scored keywords), `check_listing` (validate text you've written),
-`performance` (Firebase and AdMob numbers next to your ranks, if connected) and `refresh`.
+`performance` (Firebase and AdMob numbers and projections next to your ranks, if connected) and `refresh`.
 
 **Claude Code:** run `claude` inside the `aso-tracker` folder. It picks up `.mcp.json` automatically
 (approve it once). Then ask things like:
@@ -247,6 +247,7 @@ are: `list_apps`, `overview`, `get_app_overview`, `keyword_rank_history`, `searc
 - *"Compare my iOS and Android ranks for 'habit tracker' in the US and UK."*
 - *"Find 10 long-tail keywords for Germany where the top 10 apps have under 1,000 ratings, and track them."*
 - *"Did my last subtitle change bring more new users or ad revenue in the US?"*
+- *"What will my ad revenue in Germany look like next month if nothing changes?"*
 - *"Start tracking my app in Canada and copy the US keywords."*
 - *"Write my Google Play listing for Germany around my best opportunities, and check it before showing me."*
 
@@ -272,7 +273,7 @@ Optional. See whether better rankings actually bring in users and money: the **P
 **new users** (Firebase) and **ad revenue** (AdMob) under your keyword ranks, with every name, subtitle and version
 change marked. **Either one is enough.** The tab, the Overview and Settings only show what you use.
 
-![Performance tab: new users, daily active users, ad revenue and eCPM, with keywords in the top 10, new users and ad revenue charted on one timeline](docs/performance.png)
+![Performance tab: new users, daily active users, ad revenue and eCPM, with keywords in the top 10, new users and ad revenue charted on one timeline, and projections for the next 28 days](docs/performance.png)
 <sub>Performance tab with both connected (sample data).</sub>
 
 It stays local. Your computer talks straight to Google with your own keys and read-only access, and the numbers go
@@ -318,6 +319,19 @@ remove the app's access from your Google account; the Performance tab then shows
 - Numbers run up to yesterday, and Google can still adjust the last 3 days. They're fetched again on every refresh.
 - Google doesn't report which keyword brought someone in, so treat matching timing as a hint, not proof.
 - The keyword chart joins in once you have a week of rank checks.
+
+**Projections**
+
+Under the charts, the tab shows where the next 28 days and the current month are heading *if things carry on as they
+are*. They're worked out on your computer from your recent level, trend and weekday pattern.
+
+- Every projection has a **likely range**, found by replaying the same method on your own past. Real totals should land
+  inside it about 4 times in 5.
+- After a recent jump or drop, the range is wide on purpose: it runs from going back to normal to staying at the new
+  level, because nobody knows yet which it will be. It takes a few days for a jump to show up at all.
+- It can't foresee new releases, rank changes or yearly swings, such as ad prices dropping in January. Keyword ranks
+  aren't projected.
+- It needs about 80 days of numbers. Google usually supplies those when you connect; a new app gets projections later.
 
 ## 8. Keeping data up to date
 
@@ -435,6 +449,7 @@ src/ai.js             Claude (API or Claude Code CLI) + ASO prompts
 src/listing.js        store field limits, policy rules and listing checks
 src/google.js         optional Firebase + AdMob: sign-in, app matching, daily numbers
 src/performance.js    lines those numbers up with ranks and listing changes
+src/projection.js     projects them 28 days ahead, with a likely range
 src/mcp.js            MCP server for Claude Code / Desktop
 src/cli.js            npm run refresh / report
 src/db.js             SQLite schema + queries (node:sqlite, nothing to compile)

@@ -56,7 +56,7 @@ server.registerTool('keyword_rank_history', {
 });
 
 server.registerTool('performance', {
-  description: 'New users and activity (Firebase) and/or ad revenue (AdMob) for one listing in one country, next to its keywords in the top 10: totals, previous period, daily rows, countries (tracked or not) and listing changes. Only the sources the user connected are present.',
+  description: 'New users and activity (Firebase) and/or ad revenue (AdMob) for one listing in one country, next to its keywords in the top 10: totals, previous period, daily rows, countries (tracked or not), listing changes, and a projection (next 28 days and this month, assuming things carry on; real totals land in low-high about 4 times in 5). Only the sources the user connected are present.',
   inputSchema: { app_id: appId, store: store.optional(), country: country.optional(), days: z.number().int().min(7).max(90).optional().describe('Default 28') },
 }, async ({ app_id, store, country, days }) => {
   if (!google.status().connected) return text('Firebase / AdMob aren\'t connected. The user can connect them in the dashboard: any app → Performance tab.');
@@ -69,6 +69,8 @@ server.registerTool('performance', {
     store: s.store, country: s.country, from: p.from, to: p.to, ...(p.sources.includes('admob') ? { currency: p.currency } : {}),
     totals: short(p.totals), previous_period: short(p.previous), changes: p.changes.map((c) => [c.date, c.label]),
     countries: p.countries.map(({ position, ...c }) => short(c)),
+    projection: p.projection && Object.fromEntries(Object.entries(p.projection.figures).map(([k, f]) => [k, f.value == null ? 'not enough steady history yet'
+      : { next_28d: short({ value: f.value, low: f.low, high: f.high }), ...(f.shift ? { recent_shift: f.shift } : {}), ...(f.month ? { month: short(f.month) } : {}) }])),
     daily: [cols, ...p.series.map((d) => cols.map((c) => (typeof d[c] === 'number' ? Math.round(d[c] * 100) / 100 : d[c])))],
   });
 });
