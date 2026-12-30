@@ -222,7 +222,7 @@ Every Claude feature is built to use as few tokens as possible without hurting t
 | **Send only what each task needs** | Review analysis gets reviews but no description or competitors; listing rewrites get the description, scored keyword opportunities and only a few reviews; and so on. |
 | **Compact format** | Data is sent as short `term\|rank\|pop\|diff` style tables, not JSON. Descriptions and reviews are trimmed, whitespace collapsed, duplicate and empty reviews dropped, and reviews capped by a character budget (1–3★ first for review analysis, since they hold most of the signal). Together this is **~75–80% fewer input tokens** than sending everything. |
 | **Short answers** | Prompts ask for no preamble, word limits, and 12-word reasons on keyword suggestions. |
-| **Right-sized effort** | Keyword suggestions and listing rewrites use `medium` effort; review summaries, questions and the "shorten this" fix use `low`. Effort mostly controls hidden "thinking" tokens. |
+| **Right-sized effort** | Keyword suggestions, listing rewrites and projections use `medium` effort; review summaries, questions and the "shorten this" fix use `low`. Effort mostly controls hidden "thinking" tokens. |
 | **Lean Claude Code calls** | With the Claude Code option, the tracker runs `claude` from a temp folder with no tools, MCP servers, project settings or skills, which cuts its fixed overhead from ~5.5k to ~1.4k input tokens per call. |
 | **Reuse instead of re-ask** | If you run the same task on the same data within 24 hours, the earlier answer is shown instead (zero tokens). Click **Run again** to force a fresh one. |
 
@@ -238,7 +238,7 @@ The repo includes an MCP server (`src/mcp.js`) so Claude can query and manage yo
 are: `list_apps`, `overview`, `get_app_overview`, `keyword_rank_history`, `search_store`, `add_keywords`,
 `remove_keyword`, `add_app`, `add_platform`, `add_country`, `add_competitor`, `keyword_ideas`,
 `listing_opportunities` (platform rules + scored keywords), `check_listing` (validate text you've written),
-`performance` (Firebase and AdMob numbers and projections next to your ranks, if connected) and `refresh`.
+`performance` (Firebase and AdMob numbers next to your ranks, if connected) and `refresh`.
 
 **Claude Code:** run `claude` inside the `aso-tracker` folder. It picks up `.mcp.json` automatically
 (approve it once). Then ask things like:
@@ -273,7 +273,7 @@ Optional. See whether better rankings actually bring in users and money: the **P
 **new users** (Firebase) and **ad revenue** (AdMob) under your keyword ranks, with every name, subtitle and version
 change marked. **Either one is enough.** The tab, the Overview and Settings only show what you use.
 
-![Performance tab: new users, daily active users, ad revenue and eCPM, with keywords in the top 10, new users and ad revenue charted on one timeline, and projections for the next 28 days](docs/performance.png)
+![Performance tab: new users, daily active users, ad revenue and eCPM, with keywords in the top 10, new users and ad revenue charted on one timeline, and Claude's projection for the next 28 days](docs/performance.png)
 <sub>Performance tab with both connected (sample data).</sub>
 
 It stays local. Your computer talks straight to Google with your own keys and read-only access, and the numbers go
@@ -320,18 +320,22 @@ remove the app's access from your Google account; the Performance tab then shows
 - Google doesn't report which keyword brought someone in, so treat matching timing as a hint, not proof.
 - The keyword chart joins in once you have a week of rank checks.
 
-**Projections**
+**Projections, made by Claude**
 
-Under the charts, the tab shows where the next 28 days and the current month are heading *if things carry on as they
-are*. They're worked out on your computer from your recent level, trend and weekday pattern.
+Under the charts, **Project with Claude** projects the next 28 days for the figures you have (new users and ad revenue,
+or the two that fit if you use one source). It needs Claude connected ([section 5](#5-connect-your-claude)).
 
-- Every projection has a **likely range**, found by replaying the same method on your own past. Real totals should land
-  inside it about 4 times in 5.
-- After a recent jump or drop, the range is wide on purpose: it runs from going back to normal to staying at the new
-  level, because nobody knows yet which it will be. It takes a few days for a jump to show up at all.
-- It can't foresee new releases, rank changes or yearly swings, such as ad prices dropping in January. Keyword ranks
-  aren't projected.
-- It needs about 80 days of numbers. Google usually supplies those when you connect; a new app gets projections later.
+- **Only when you press it.** Nothing is projected in the background. Claude's answer is saved and stays on the tab until
+  its 28 days are over; **Project again** makes a new one.
+- **You get** a number and a likely range for each figure, where the current month is heading, why, and what could change it.
+- **What Claude gets:** weekly totals for up to 26 weeks, the last 28 days, your keyword ranks in that country and your
+  listing changes. That's one small request, about 3.6k input and 0.6k output tokens. Pressing the button sends these
+  numbers to Claude.
+- **How it stays grounded:** your computer first works out a simple projection from your recent level, trend and weekday
+  pattern, with a range based on how far off that method was on your own past. Claude starts there and adjusts for what
+  it sees.
+- It needs at least 14 days of numbers, and gets better with about 80. It's an estimate: it can't foresee new releases,
+  being featured or sudden rank changes.
 
 ## 8. Keeping data up to date
 
@@ -449,7 +453,7 @@ src/ai.js             Claude (API or Claude Code CLI) + ASO prompts
 src/listing.js        store field limits, policy rules and listing checks
 src/google.js         optional Firebase + AdMob: sign-in, app matching, daily numbers
 src/performance.js    lines those numbers up with ranks and listing changes
-src/projection.js     projects them 28 days ahead, with a likely range
+src/projection.js     the arithmetic Claude's projections start from
 src/mcp.js            MCP server for Claude Code / Desktop
 src/cli.js            npm run refresh / report
 src/db.js             SQLite schema + queries (node:sqlite, nothing to compile)

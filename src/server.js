@@ -176,7 +176,7 @@ app.get('/api/apps/:id/ai', h((req) => q.aiRuns(mustApp(req.params.id).id)));
 app.post('/api/apps/:id/ai/:task', h(async (req) => {
   const a = mustApp(req.params.id);
   const task = req.params.task;
-  if (!['keywords', 'rewrite', 'reviews', 'ask'].includes(task)) throw fail('Unknown AI task');
+  if (!['keywords', 'rewrite', 'reviews', 'projection', 'ask'].includes(task)) throw fail('Unknown AI task');
   const { store, country, question, force, include_description } = req.body || {};
   const out = await ai.tasks[task](a.id, { store, country }, { question, force: !!force, options: { includeDescription: !!include_description } });
   return { ...out, provider: ai.provider() };

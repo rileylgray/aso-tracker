@@ -536,7 +536,7 @@ async function tabPerformance(el, ctx) {
       <p class="small muted" style="margin:12px 0 0">${withRanks ? 'Changes to your listing are marked from History. Timing is a hint, not proof: Google doesn\'t say which keyword brought someone in.'
         : app.keywords_by_country[cc] ? 'Your keyword ranks join this chart after a week of daily checks.' : `Track keywords in ${esc(countryName(cc))} and their ranks join this chart after a week.`}</p>
     </div>
-    ${projectionCard(p, L.charts)}` : `<div class="card">No ${L.nothing} from ${esc(countryName(cc))} on ${STORE[st]} in this period.${p.countries.length ? ' Here\'s where they do come from.' : ''}</div>`}
+    <div class="card" id="projection"></div>` : `<div class="card">No ${L.nothing} from ${esc(countryName(cc))} on ${STORE[st]} in this period.${p.countries.length ? ' Here\'s where they do come from.' : ''}</div>`}
     ${p.countries.length ? `<div class="card table-wrap"><h2>${L.table}</h2>
       ${gap ? `<p style="margin:4px 0 0">${esc(countryName(gap.country))} is your #${gap.position} country for ${p.main === 'revenue' ? 'ad revenue' : 'new users'}, and you don't track it yet.</p>` : ''}
       <table class="figures" style="margin-top:8px"><thead><tr><th>Country</th>${L.tiles.map((k) => `<th title="${FIGURES[k].title || ''}">${FIGURES[k].short || FIGURES[k].label}</th>`).join('')}<th title="At the latest rank check">In top 10 now</th></tr></thead>
@@ -555,7 +555,7 @@ async function tabPerformance(el, ctx) {
     toast(`Now tracking ${countryName(country)}. Add keywords to see your ranks there.`);
   }); });
   if (p.has_data) drawTimeline($('#perfChart'), $('#perfRead'), p, plots);
-  el.querySelectorAll('[data-outlook]').forEach((box) => drawOutlook(box, p, box.dataset.outlook));
+  if (p.has_data) projectionCard($('#projection'), p, ctx, state.status?.ai || (await loadStatus())?.ai);
 }
 
 /** A round number just above `max` for the top of an axis. */
@@ -640,44 +640,75 @@ const approx = (k, v, currency) => {
 };
 const monthName = (m) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString(undefined, { month: 'long', timeZone: 'UTC' });
 
-function projectionCard(p, keys) {
-  if (!p.projection) return '';
-  const { figures } = p.projection, cur = p.currency;
-  const ready = keys.filter((k) => figures[k]?.value != null);
-  // Figures that can't be projected yet get one line each, so they never leave a hole in the card.
-  const waiting = keys.filter((k) => !ready.includes(k)).map((k) => `<p class="${ready.length ? 'small ' : ''}muted" style="margin:${ready.length ? 16 : 4}px 0 0">${FIGURES[k].label}: ${figures[k].missing
-    ? `projections start in ${figures[k].missing === 1 ? 'a day' : `about ${figures[k].missing} days`}, once there are 80 days of numbers to learn from.`
-    : 'too up and down lately to project.'}</p>`).join('');
-  if (!ready.length) return `<div class="card"><h2>Next 28 days</h2>${waiting}</div>`;
-  return `<div class="card"><h2>Next 28 days, if things carry on as they are</h2>
-    <div class="outlook">${ready.map((k) => {
-      const f = figures[k];
-      const d = f.last ? Math.round((f.value / f.last - 1) * 100) : null;
-      const change = d == null ? '' : d ? `<span class="delta ${d > 0 ? 'up' : 'down'}"><b>${d > 0 ? '▲' : '▼'} ${Math.abs(d)}%</b></span> vs last 28 days` : '<b>No change</b> vs last 28 days';
-      const m = f.month;
-      return `<div><div class="muted">${FIGURES[k].label}</div>
-        <div class="value">about ${esc(approx(k, f.value, cur))}</div>
-        <div class="small muted">Likely ${esc(approx(k, f.low, cur))} to ${esc(approx(k, f.high, cur))}${change && ` · ${change}`}</div>
-        <div data-outlook="${k}"></div>
-        ${f.shift ? `<p class="small" style="margin:10px 0 0">These numbers ${f.shift === 'up' ? 'rose' : 'dropped'} recently. The range runs from going back to normal to staying ${f.shift === 'up' ? 'up' : 'down'}.</p>` : ''}
-        ${m ? `<p class="small" style="margin:10px 0 0"><b>${monthName(m.month)}</b> is on track for about <b>${esc(approx(k, m.value, cur))}</b>${m.last_month ? `<span class="muted"> (${monthName(addMonths(m.month, -1))}: ${esc(approx(k, m.last_month, cur))})</span>` : ''}</p>` : ''}</div>`;
-    }).join('')}</div>
-    ${waiting}
-    <p class="small muted" style="margin:16px 0 0">Based on your recent level, trend and weekday pattern. The range comes from replaying the same method on your past, and real totals should land inside it about 4 times in 5. It can't foresee new releases, rank jumps or yearly swings, such as ad prices dropping in January.</p></div>`;
-}
 const addMonths = (m, n) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7); };
+const addDay = (d, n) => new Date(Date.parse(d) + n * 86400e3).toISOString().slice(0, 10);
+const inWords = (keys) => keys.map((k, i) => (i ? FIGURES[k].label.toLowerCase() : FIGURES[k].label)).join(' and ');
 
-/** The last 28 days as a line, the next 28 dashed, with the likely range for a single day shaded. */
-function drawOutlook(box, p, k) {
-  const f = p.projection.figures[k], past = f.history.length, n = past + f.daily.length;
-  const date = (i) => new Date(Date.parse(p.projection.history_from) + i * 86400e3).toISOString().slice(0, 10);
-  const top = axisTop(Math.max(...f.history, ...f.daily.map((d) => d.high), k === 'revenue' ? 0.01 : 5));
+// Projections being made right now, so switching period or tab and back neither loses nor repeats one.
+const projecting = new Map();
+
+/** The projection card: a button until you ask, then Claude's last answer. Nothing runs by itself. */
+function projectionCard(box, p, ctx, ai, note = '') {
+  const { app, store: st, country: cc } = ctx, { ready, wait, outdated, saved } = p.projection;
+  const key = `${app.id}/${st}/${cc}`, busyNow = projecting.has(key);
+  const waiting = Object.entries(wait).map(([k, n]) => `${FIGURES[k].label}: can be projected ${n === 1 ? 'tomorrow' : `in ${n} days`}, once there are 14 days of numbers.`);
+  const blocked = outdated ? `Google's numbers stop at ${shortDay(p.to)}. Refresh them first to make a new projection.` : !ready.length ? waiting.join('<br>') : ai?.provider === 'none' ? `Projections are made by Claude. ${esc(ai.help)}` : '';
+  const button = blocked ? '' : `<button class="btn ${saved ? '' : 'primary'}" id="project" ${busyNow ? 'disabled' : ''}>${busyNow ? '<span class="spinner"></span> Claude is projecting…' : saved ? 'Project again' : 'Project with Claude'}</button>`;
+  box.innerHTML = `<div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px 16px"><div style="flex:1;min-width:240px"><h2>Next 28 days</h2>
+      <div class="small muted" style="margin-top:2px">${saved ? `${shortDay(addDay(saved.result.to, 1))} to ${shortDay(addDay(saved.result.to, 28))}, projected by Claude ${ago(saved.run.created_at)} from numbers up to ${shortDay(saved.result.to)}`
+        : blocked || `Claude reads the last 6 months of numbers with your keyword ranks and listing changes, and projects ${inWords(ready).toLowerCase()}. It only runs when you press the button.`}</div></div>${button}</div>
+    ${note}
+    ${saved ? projectionView(saved.result) : ''}
+    ${saved && blocked ? `<p class="small muted" style="margin:12px 0 0">${blocked}</p>` : ''}
+    ${ready.length && waiting.length ? `<p class="small muted" style="margin:12px 0 0">${waiting.join('<br>')}</p>` : ''}
+    ${saved ? `<p class="small muted" style="margin:16px 0 0">An estimate, not a promise: it can't foresee new releases, being featured or sudden rank changes.${tokens(saved.run) ? ` Used ${tokens(saved.run)}.` : ''}</p>` : ''}`;
+  if (saved) box.querySelectorAll('[data-outlook]').forEach((el) => drawOutlook(el, saved.result, el.dataset.outlook));
+
+  const show = (work) => work.then((res) => {
+    if (!box.isConnected) return;
+    projectionCard(box, { ...p, projection: { ...p.projection, saved: { result: res.result, run: res.run } } }, ctx, ai, res.cached
+      ? '<div class="row small muted" style="margin-top:8px">The numbers haven\'t changed since, so this is the same answer and used no tokens. <button class="btn small" id="projectAnew">Ask Claude again anyway</button></div>' : '');
+  }, (e) => { if (box.isConnected) projectionCard(box, p, ctx, ai, `<p style="color:var(--bad);margin:8px 0 0">${esc(e.message)}</p>`); });
+  const ask = (force) => {
+    const work = api(`/apps/${app.id}/ai/projection`, { body: { store: st, country: cc, force } }).finally(() => projecting.delete(key));
+    projecting.set(key, work);
+    projectionCard(box, p, ctx, ai);
+    work.then((res) => { if (!res.cached) loadStatus(); }, () => {});
+  };
+  if (busyNow) show(projecting.get(key));
+  const start = $('#project', box), anew = $('#projectAnew', box);
+  if (start) start.onclick = () => ask(false);
+  if (anew) anew.onclick = () => ask(true);
+}
+
+/** Claude's projection: each figure with its range and chart, why, and what could change it. */
+function projectionView(r, charts = true) {
+  const cur = r.currency;
+  return `<div class="outlook">${Object.entries(r.figures).map(([k, f]) => {
+    const d = f.last ? Math.round((f.value / f.last - 1) * 100) : null, m = f.month;
+    const change = d == null ? '' : d ? `<span class="delta ${d > 0 ? 'up' : 'down'}"><b>${d > 0 ? '▲' : '▼'} ${Math.abs(d)}%</b></span> vs the 28 days before` : '<b>No change</b> vs the 28 days before';
+    return `<div><div class="muted">${FIGURES[k].label}</div>
+      <div class="value">about ${esc(approx(k, f.value, cur))}</div>
+      <div class="small muted">Likely ${esc(approx(k, f.low, cur))} to ${esc(approx(k, f.high, cur))}${change && ` · ${change}`}</div>
+      ${charts ? `<div data-outlook="${k}"></div>` : ''}
+      ${m ? `<p class="small" style="margin:10px 0 0"><b>${monthName(m.month)}</b> is heading for about <b>${esc(approx(k, m.value, cur))}</b>${m.last_month ? `<span class="muted"> (${monthName(addMonths(m.month, -1))}: ${esc(approx(k, m.last_month, cur))})</span>` : ''}</p>` : ''}</div>`;
+  }).join('')}</div>
+  ${r.why ? `<p style="margin:16px 0 0;max-width:75ch"><b>Why:</b> ${esc(r.why)}</p>` : ''}
+  ${r.watch.length ? `<div style="margin-top:12px"><b>What could change it</b><ul style="margin:4px 0 0;padding-left:20px">${r.watch.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}`;
+}
+
+/** The 28 days before as a line, the 28 projected ones dashed, with the likely range shaded. */
+function drawOutlook(box, r, k) {
+  const f = r.figures[k], past = f.history.length, n = past + f.daily.length;
+  const date = (i) => addDay(r.to, i + 1 - past);
+  // Claude's range is for the whole 28 days, so each day gets the same share of it.
+  const days = f.daily.map((v, i) => ({ i: past + i, value: v, low: f.value ? (v * f.low) / f.value : 0, high: f.value ? (v * f.high) / f.value : f.high / past }));
+  const top = axisTop(Math.max(...f.history, ...days.map((d) => d.high), k === 'revenue' ? 0.01 : 5));
   const at = (i, v) => `${((i / (n - 1)) * 1000).toFixed(1)} ${(100 - (v / top) * 100).toFixed(1)}`;
   const now = at(past - 1, f.history.at(-1)); // the projection starts from the last real day
-  const days = f.daily.map((d, i) => ({ ...d, i: past + i }));
   const seam = ((past - 1) / (n - 1)) * 100;
-  box.innerHTML = `<div class="tl" style="margin-top:12px"><div class="tl-plot"><div class="tl-axis num" aria-hidden="true"><span>${esc(axisLabel(top, k, p.currency))}</span><span>0</span></div>
-      <svg viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="${FIGURES[k].daily[0]}, the last 28 days and the next 28 projected">
+  box.innerHTML = `<div class="tl" style="margin-top:12px"><div class="tl-plot"><div class="tl-axis num" aria-hidden="true"><span>${esc(axisLabel(top, k, r.currency))}</span><span>0</span></div>
+      <svg viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="${FIGURES[k].daily[0]}, 28 days and the next 28 projected">
         <path class="grid" d="M0 0H1000M0 100H1000"/>
         <path class="area" d="M${now}L${days.map((d) => at(d.i, d.high)).join('L')}L${days.toReversed().map((d) => at(d.i, d.low)).join('L')}Z"/>
         <path class="line" d="M${f.history.map((v, i) => at(i, v)).join('L')}"/><path class="line ahead" d="M${now}L${days.map((d) => at(d.i, d.value)).join('L')}"/></svg></div>
@@ -685,11 +716,11 @@ function drawOutlook(box, p, k) {
     <div class="tl-ticks small muted" aria-hidden="true"><span>${shortDay(date(0))}</span><span>${shortDay(date(past - 1))}</span><span>${shortDay(date(n - 1))}</span></div>
     <div class="small num outlook-read" aria-live="polite"></div>`;
   const read = $('.outlook-read', box);
-  const one = (v) => (k === 'revenue' ? money(v, p.currency) : whole(v));
+  const one = (v) => (k === 'revenue' ? money(v, r.currency) : whole(v));
   pickDays($('.tl-hit', box), n, (i, moving) => {
-    const d = f.daily[i - past];
-    read.innerHTML = !moving ? '<span class="muted">Dashed: projected. Shaded: likely range for a single day.</span>'
-      : `<b>${shortDay(date(i))}</b> · ${esc(d ? `about ${approx(k, d.value, p.currency)}, likely ${approx(k, d.low, p.currency)} to ${approx(k, d.high, p.currency)}` : one(f.history[i]))}`;
+    const d = days[i - past];
+    read.innerHTML = !moving ? '<span class="muted">Dashed: projected. Shaded: low to high.</span>'
+      : `<b>${shortDay(date(i))}</b> · ${esc(d ? `about ${approx(k, d.value, r.currency)}` : one(f.history[i]))}`;
     return read.textContent;
   });
 }
@@ -897,7 +928,7 @@ async function tabClaude(el, ctx) {
   const { app, store: st, country: cc } = ctx;
   const ai = state.status?.ai || (await loadStatus())?.ai;
   const runs = await api(`/apps/${app.id}/ai`);
-  const label = { keywords: 'Keyword suggestions', rewrite: 'Listing rewrite', metadata: 'Metadata ideas', reviews: 'Review analysis', ask: 'Question' };
+  const label = { keywords: 'Keyword suggestions', rewrite: 'Listing rewrite', metadata: 'Metadata ideas', reviews: 'Review analysis', projection: 'Projection', ask: 'Question' };
   el.innerHTML = `<div class="stack">
     ${ai?.provider === 'none' ? `<div class="card" style="border-color:var(--warn)"><b>Claude isn't connected.</b> <span class="muted">${esc(ai.help)}</span></div>` : `<p class="small muted" style="margin:0">Using ${ai?.provider === 'api' ? `the Anthropic API (${esc(ai.model)})` : 'your Claude Code login'}. Claude sees this app's <b>${STORE[st]}</b> data for <b>${esc(COUNTRIES[cc] || cc.toUpperCase())}</b>: metadata, keywords, competitors and recent reviews. Switch platform or country above to change that.</p>`}
     ${ai?.usage_30d?.runs ? `<p class="small muted" style="margin:0">Last 30 days: ${ai.usage_30d.runs} Claude runs, ${ktok(ai.usage_30d.input_tokens)} input + ${ktok(ai.usage_30d.output_tokens)} output tokens. Identical requests within 24h reuse the earlier answer at no cost.</p>` : ''}
@@ -916,7 +947,7 @@ async function tabClaude(el, ctx) {
       <button class="btn primary" id="askBtn">Ask Claude</button></div></div>
     <div class="card" id="aiOut" hidden></div>
     ${runs.length ? `<div class="card"><h3>Earlier results</h3>${runs.map((r) => `<details class="run"><summary>${label[r.kind] || r.kind}${r.input ? `: “${esc(r.input.slice(0, 80))}”` : ''} · ${r.store ? STORE[r.store] : ''} ${r.country ? r.country.toUpperCase() : ''} · ${ago(r.created_at)}${r.input_tokens != null ? ` · ${ktok(r.input_tokens + r.output_tokens)} tokens` : ''}</summary>
-      <div class="md">${r.kind === 'keywords' ? keywordList(JSON.parse(r.output || '{}'), false, r.country) : r.kind === 'rewrite' ? rewriteView(JSON.parse(r.output || '{}'), r.id) : md(r.output)}</div></details>`).join('')}</div>` : ''}
+      <div class="md">${r.kind === 'keywords' ? keywordList(JSON.parse(r.output || '{}'), false, r.country) : r.kind === 'rewrite' ? rewriteView(JSON.parse(r.output || '{}'), r.id) : r.kind === 'projection' ? projectionView(JSON.parse(r.output), false) : md(r.output)}</div></details>`).join('')}</div>` : ''}
   </div>`;
 
   const out = $('#aiOut');

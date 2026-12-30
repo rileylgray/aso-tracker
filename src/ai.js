@@ -15,7 +15,7 @@ import os from 'node:os';
 import Anthropic from '@anthropic-ai/sdk';
 import { q } from './db.js';
 import { keywordOpportunities } from './tracker.js';
-import { performanceLine } from './performance.js';
+import { performanceLine, projectionData, projectionTable, projectionAsk, buildProjection } from './performance.js';
 import { RULES, normalizeKeywordField, fitText, checkListing } from './listing.js';
 
 const MODEL = process.env.ASO_CLAUDE_MODEL || 'claude-opus-5-5';
@@ -250,6 +250,12 @@ export function appSizeLine(ctx) {
   return `APP SIZE: ${tier}${n != null ? ` (${n} ratings)` : ''}${median != null ? `; tracked competitors' median ${median} ratings` : ''}.`;
 }
 
+function projectionSchema(keys) {
+  const object = (properties) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
+  const figure = object(Object.fromEntries(['week1', 'week2', 'week3', 'week4', 'low', 'high'].map((k) => [k, { type: 'number' }])));
+  return object({ figures: object(Object.fromEntries(keys.map((k) => [k, figure]))), why: { type: 'string' }, watch: { type: 'array', items: { type: 'string' } } });
+}
+
 const KEYWORD_SCHEMA = {
   type: 'object',
   properties: {
@@ -324,6 +330,25 @@ targets: each keyword you used and the field it's in. alternatives: 2 other ${io
     prompt: () => `Analyse REVIEWS (1-3★ are listed first). Markdown bullets under these headings: Sentiment (one line), Top complaints
 (ranked, with count and a short quote), What people love, Feature requests, Keyword ideas from reviewers' words, 3 next actions. Under 300 words.`,
   },
+  projection: {
+    effort: 'medium', maxTokens: 8000,
+    parts: { description: 0, competitors: false, performance: false, reviews: false },
+    load: (s) => projectionData(s.listing, s.country),
+    schema: (_store, _opts, data) => projectionSchema(data.ready),
+    extra: (_s, data) => projectionTable(data),
+    prompt: (_c, _q, _opts, data) => {
+      const { from, until, figures } = projectionAsk(data);
+      return `Project the next 28 days (${from} to ${until}) of: ${figures}.
+week1-week4: that week's number in the unit shown. low, high: the range the whole 28 days (same unit) should land in about 4 times in 5.
+SIMPLE CALCULATION extends the recent level, weekday pattern and trend; its range is how far off it was on this app's own past.
+Start from it and move away only for a reason in the data: a recent jump that is holding or fading, keyword ranks moving, a listing change,
+users driving ad revenue. You may also allow for well-known yearly patterns (e.g. ad prices drop in January). Only narrow its range with good reason.
+The last 3 days can still rise as Google completes them, so don't read a dip there as a drop.
+why: 2-3 short plain sentences to the app's owner on what drives this projection, with the numbers behind it. Don't mention the calculation or these tables.
+watch: 2-3 things that could push it up or down, under 14 words each.`;
+    },
+    post: (out, { data }) => buildProjection(data, out),
+  },
   ask: {
     effort: 'low', maxTokens: 6000,
     parts: {},
@@ -345,9 +370,10 @@ async function run(task, appId, scope, { question, force = false, options = {} }
   if (task === 'reviews' && !ctx.reviews?.length) {
     throw new Error(`No ${ctx.app.store} reviews stored yet for ${ctx.app.country}. Run a refresh first, or pick another country/platform.`);
   }
-  const schema = typeof def.schema === 'function' ? def.schema(s.store, options) : def.schema;
-  const extra = def.extra ? `\n\n${def.extra(s)}` : '';
-  const prompt = `<aso_data>\n${contextText(ctx)}${extra}\n</aso_data>\n\n${def.prompt(ctx, question, options)}`;
+  const data = def.load?.(s);
+  const schema = typeof def.schema === 'function' ? def.schema(s.store, options, data) : def.schema;
+  const extra = def.extra ? `\n\n${def.extra(s, data)}` : '';
+  const prompt = `<aso_data>\n${contextText(ctx)}${extra}\n</aso_data>\n\n${def.prompt(ctx, question, options, data)}`;
   const effort = effortFor(task);
   const model = p === 'api' ? MODEL : `cli:${process.env.ASO_CLAUDE_CLI_MODEL || 'default'}`;
   const hash = createHash('sha256').update(JSON.stringify([task, model, effort, SYSTEM, prompt])).digest('hex');
@@ -362,7 +388,7 @@ async function run(task, appId, scope, { question, force = false, options = {} }
   let result = schema ? parseJson(res.text) : res.text;
   const usage = { ...res.usage };
   if (def.post) {
-    result = await def.post(result, { scope: s, ctx, options, call, usage });
+    result = await def.post(result, { scope: s, ctx, options, call, usage, data });
   }
   const output = schema ? JSON.stringify(result) : result;
   const id = q.insertAiRun(appId, where, task, question ?? null, output, p, { hash, ...usage });
@@ -451,6 +477,7 @@ export const tasks = {
   keywords: (appId, scope, opts) => run('keywords', appId, scope, opts),
   rewrite: (appId, scope, opts) => run('rewrite', appId, scope, opts),
   reviews: (appId, scope, opts) => run('reviews', appId, scope, opts),
+  projection: (appId, scope, opts) => run('projection', appId, scope, opts),
   ask: (appId, scope, opts) => {
     if (!opts?.question?.trim()) throw new Error('Ask a question');
     return run('ask', appId, scope, opts);

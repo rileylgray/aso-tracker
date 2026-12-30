@@ -7,8 +7,8 @@ All notable changes to this project are listed here. Versions follow [Semantic V
 - New **Performance** tab: connect your own Firebase and/or AdMob to see new users, active users and ad revenue
   under your keyword ranks, with listing and version changes marked. Works with either one or both, and shows only
   what you use. Includes ad networks mediated through AdMob.
-- **Projections** in the same tab: the next 28 days and the current month, each with a likely range based on how the
-  method would have done on your own past.
+- **Project with Claude** in the same tab: press the button and Claude projects the next 28 days and the current month,
+  with a likely range, why, and what could change it. It never runs by itself, and the answer is saved.
 - The country table in that tab also lists countries you don't track yet, with a button to start tracking them.
 - New users and ad revenue (28 days) in the Overview once connected, a `performance` MCP tool, and one summary line
   for Claude's questions.

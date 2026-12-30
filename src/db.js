@@ -318,6 +318,8 @@ export const q = {
     SELECT * FROM ai_runs WHERE app_id = ? AND input_hash = ? AND created_at >= datetime('now', ?)
     ORDER BY created_at DESC, id DESC LIMIT 1`).get(appId, hash, `-${hours} hours`),
   aiRuns: (appId, limit = 30) => stmt('SELECT * FROM ai_runs WHERE app_id = ? ORDER BY created_at DESC, id DESC LIMIT ?').all(appId, limit),
+  lastAiRun: (appId, kind, store, country) => stmt(`
+    SELECT * FROM ai_runs WHERE app_id = ? AND kind = ? AND store = ? AND country = ? ORDER BY created_at DESC, id DESC LIMIT 1`).get(appId, kind, store, country),
   aiUsage: (days = 30) => stmt(`
     SELECT COUNT(*) AS runs, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens
     FROM ai_runs WHERE created_at >= datetime('now', ?)`).get(`-${days} days`),

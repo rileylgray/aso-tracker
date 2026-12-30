@@ -1,7 +1,7 @@
-// The projection maths on made-up apps. No database, no network.
+// The arithmetic Claude's projections start from, on made-up apps. No database, no network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { project, daysNeeded } from '../src/projection.js';
+import { project, daysNeeded, spreadWeeks } from '../src/projection.js';
 
 // Repeatable "random" numbers, so a run can't fail by luck.
 function noise(seed) {
@@ -18,8 +18,7 @@ test('a steady app keeps its level and weekday pattern', () => {
   const p = project(days(180, (i) => 100 * WEEK[i % 7]), 28);
   near(p.total.value, 2800, 0.01, 'total');
   assert.equal(p.daily.length, 28);
-  p.daily.forEach((d, i) => near(d.value, 100 * WEEK[(180 + i) % 7], 0.05, `day ${i}`));
-  assert.equal(p.shift, undefined);
+  p.daily.forEach((d, i) => near(d, 100 * WEEK[(180 + i) % 7], 0.05, `day ${i}`));
 });
 
 test('steady growth and decline carry on, better than repeating the last 28 days', () => {
@@ -38,7 +37,6 @@ test('a one-off jump is not projected as growth, and the range covers it lasting
   assert.ok(p.total.value < 1.05 * 28 * 150, 'does not run past the new level');
   assert.ok(p.total.low < 1.05 * 28 * 100, 'reaches down to the usual level');
   assert.ok(p.total.high > 28 * 150, 'reaches up to the new level');
-  assert.equal(p.shift, 'up');
 });
 
 test('ranges keep their promise: about 4 in 5 real totals land inside', () => {
@@ -67,4 +65,12 @@ test('half-counted last days don\'t drag the projection down, and stopped or wil
   near(p.total.value, 2800, 0.01, 'total');
   assert.deepEqual(project(days(180, (i) => (i < 120 ? 50 : 0)), 28), { erratic: true });
   assert.deepEqual(project(days(180, (i) => (i < 160 ? 50 : 0)), 28), { erratic: true });
+});
+
+test('weekly totals are spread over the days with the app\'s own weekday pattern', () => {
+  const daily = spreadWeeks(days(180, (i) => 100 * WEEK[i % 7]), [700, 1400, 0, 700]);
+  assert.equal(daily.length, 28);
+  [700, 1400, 0, 700].forEach((t, w) => assert.ok(Math.abs(sum(daily.slice(w * 7, w * 7 + 7)) - t) < 1e-6));
+  daily.slice(0, 7).forEach((d, i) => near(d, 100 * WEEK[(180 + i) % 7], 0.05, `day ${i}`));
+  assert.ok(spreadWeeks(days(14, () => 1), [7, 7, 7, 7]).every((d) => Math.abs(d - 1) < 1e-6), 'two weeks is enough');
 });

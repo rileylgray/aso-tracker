@@ -37,9 +37,10 @@ data. Use `search_store` for live checks; use `add_keywords`, `add_country` etc.
   user's own keys, app matching, daily sync. The sign-in is saved in `data/google-signin.json`; never return it or the
   keys from the API. `src/performance.js` combines the numbers with ranks. Every view must work with Firebase only,
   AdMob only, or both (`LAYOUTS` in `public/app.js`). Tests use `test/fake-google.js`.
-- `src/projection.js`: pure functions projecting a daily series 28 days ahead with a likely range (level + weekday
-  pattern + fading trend, range from replays on past weeks). When changing it, check on simulated apps that real totals
-  still land in the range about 4 times in 5, including just after a jump; a test covers this.
+- Projections are made by Claude, only when the user presses the button (`TASKS.projection` in ai.js); never run one
+  automatically. `projectionData` / `projectionTable` / `buildProjection` in performance.js prepare the numbers and turn
+  Claude's weekly totals into days. `src/projection.js` is the pure arithmetic Claude starts from (level + weekday
+  pattern + fading trend, range from replays on past weeks); tests check that real totals land in its range about 4 times in 5.
 - `src/listing.js`: per-platform field limits + policy rules (`RULES`), keyword-field cleanup, `checkListing`.
   Used by the rewrite task (`TASKS.rewrite` + `postRewrite` in ai.js) and the `check_listing` MCP tool. Update
   limits/rules here when Apple or Google change them.

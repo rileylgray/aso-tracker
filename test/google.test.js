@@ -159,33 +159,71 @@ test('matches can be changed or switched off by hand', async () => {
   assert.throws(() => google.chooseLink(appId, 'ios', 'admob', IDS.adAndroid), /isn't on the connected/);
 });
 
-test('projections: next 28 days and this month, for whichever source is there', async () => {
+test('projections: Claude makes them, only when asked, from whichever source is there', async () => {
+  process.env.ASO_AI_PROVIDER = 'api';
+  process.env.ANTHROPIC_API_KEY = 'test-key';
+  const { tasks } = await import('../src/ai.js');
+  const asked = [];
+  let answer;
+  const claude = async (url, init) => {
+    assert.match(String(url), /^https:\/\/api\.anthropic\.com\//);
+    asked.push(JSON.parse(init.body));
+    return Response.json({ id: 'msg', type: 'message', role: 'assistant', model: 'test', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(answer) }], usage: { input_tokens: 900, output_tokens: 300 } });
+  };
+  const withClaude = async (fn) => { const real = globalThis.fetch; globalThis.fetch = claude; try { return await fn(); } finally { globalThis.fetch = real; } };
+  const project = (opts) => withClaude(() => tasks.projection(appId, { store: 'ios', country: 'us' }, opts));
+  const state = () => performance(listing(ios), 'us', 7).projection;
+  const week = (w, low, high) => ({ week1: w, week2: w, week3: w, week4: w, low, high });
+
   await reset();
   await connect({ noFirebase: true });
   const to = google.yesterday();
-  let { projection } = performance(listing(ios), 'us', 7);
-  assert.deepEqual(Object.keys(projection.figures), ['revenue', 'impressions'], 'only what the source has');
-  const r = projection.figures.revenue;
-  assert.equal(Math.round(r.value), 280);
-  assert.equal(Math.round(r.last), 280);
-  assert.equal(r.history.length + r.daily.length, 56);
+  assert.deepEqual(state(), { ready: ['impressions', 'revenue'], wait: {}, outdated: false, saved: null });
+  performanceLine(listing(ios), 'us');
+  assert.equal(asked.length, 0, 'opening the tab asks Claude nothing');
+
+  answer = { figures: { impressions: week(700, 2000, 3500), revenue: week(77, 280, 340) }, why: 'Steady.', watch: ['a', 'b', 'c', 'd'] };
+  const { result, cached } = await project();
+  assert.equal(cached, false);
+  const prompt = asked[0].messages[0].content;
+  assert.match(prompt, /ad revenue EUR\|70\.00\|70\.00\|70\.00\|70\.00\|280\.00/, 'starts from the calculation');
+  assert.doesNotMatch(prompt, /new users|daily active/, 'nothing about a source that isn\'t used');
+  assert.deepEqual(Object.keys(asked[0].output_config.format.schema.properties.figures.properties), ['impressions', 'revenue']);
+  const r = result.figures.revenue;
+  assert.deepEqual([r.value, r.low, r.high, r.last, r.history.length, r.daily.length], [308, 280, 340, 280, 28, 28]);
+  assert.equal(result.watch.length, 3);
   const month = google.addDays(to, 1).slice(0, 7), [y, m] = month.split('-').map(Number);
-  assert.equal(r.month.month, month);
-  assert.equal(Math.round(r.month.value), 10 * new Date(Date.UTC(y, m, 0)).getUTCDate(), 'days so far + the rest');
-  assert.equal(r.month.last_month, 10 * new Date(Date.UTC(y, m - 1, 0)).getUTCDate());
-  assert.match(performanceLine(listing(ios), 'us'), /NEXT 28 DAYS if things carry on: ad revenue ~280 \(likely \d+-\d+\)/);
+  const inMonth = new Date(Date.UTC(y, m, 0)).getUTCDate(), left = inMonth - (to.startsWith(month) ? Number(to.slice(8)) : 0);
+  if (left <= 28) {
+    assert.equal(r.month.month, month);
+    assert.ok(Math.abs(r.month.value - (10 * (inMonth - left) + 11 * left)) < 0.1, 'days so far + Claude\'s days');
+    assert.equal(r.month.last_month, 10 * new Date(Date.UTC(y, m - 1, 0)).getUTCDate());
+  } else assert.equal(r.month, undefined);
+
+  assert.deepEqual(state().saved.result, result, 'still there next time');
+  assert.equal(performance(listing(ios), 'de', 7).projection.saved, null, 'only for that country');
+  assert.equal((await project()).cached, true);
+  assert.equal(asked.length, 1, 'same numbers, same answer, no tokens');
+  answer = { figures: { impressions: week(700, 2000, 3500), revenue: { ...week(77, 280, 340), week2: null } }, why: '', watch: [] };
+  await assert.rejects(project({ force: true }), /usable numbers/);
+  assert.deepEqual(state().saved.result, result, 'a bad answer replaces nothing');
 
   await reset();
   await connect({ noAdmob: true });
-  ({ projection } = performance(listing(ios), 'us', 28));
-  assert.deepEqual(Object.keys(projection.figures), ['new_users', 'daily_active']);
-  assert.equal(Math.round(projection.figures.daily_active.value), 100, 'an average per day, not a sum');
-  assert.equal(projection.figures.daily_active.month, undefined);
+  assert.equal(state().saved, null, 'not shown once its source is gone');
+  answer = { figures: { new_users: week(70, 200, 300), daily_active: week(100, 90, 130) }, why: 'Steady.', watch: [] };
+  const users = (await project()).result.figures;
+  assert.equal(users.daily_active.value, 100, 'an average per day, not a sum');
+  assert.equal(users.daily_active.month, undefined);
 
-  db.prepare('DELETE FROM daily_metrics WHERE date < ?').run(google.addDays(to, -29));
-  assert.deepEqual(performance(listing(ios), 'us', 28).projection.figures.new_users, { missing: 50 });
-  db.prepare('UPDATE google_links SET synced_to = ?').run(google.addDays(to, -10));
-  assert.equal(performance(listing(ios), 'us', 28).projection, null, 'nothing is projected from old numbers');
+  const count = asked.length;
+  db.prepare('DELETE FROM daily_metrics WHERE date < ?').run(google.addDays(to, -9));
+  assert.deepEqual(state().wait, { new_users: 4, daily_active: 4 });
+  await assert.rejects(project(), /need 14 days of numbers. Try again in 4 days/);
+  db.prepare('UPDATE google_links SET synced_to = ?').run(google.addDays(to, -5));
+  assert.equal(state().outdated, true);
+  await assert.rejects(project(), /numbers stop at/);
+  assert.equal(asked.length, count, 'no tokens spent when it can\'t work');
   await reset();
   await connect();
 });
