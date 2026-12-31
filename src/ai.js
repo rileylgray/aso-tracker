@@ -15,6 +15,7 @@ import os from 'node:os';
 import Anthropic from '@anthropic-ai/sdk';
 import { q } from './db.js';
 import { keywordOpportunities } from './tracker.js';
+import { bothStores, performanceLine, projectionData, projectionTable, projectionAsk, buildProjection, projectionQuestionData, projectionQuestionTable } from './performance.js';
 import { RULES, normalizeKeywordField, fitText, checkListing } from './listing.js';
 
 const MODEL = process.env.ASO_CLAUDE_MODEL || 'claude-opus-5-5';
@@ -22,10 +23,11 @@ const CLI_BIN = process.env.ASO_CLAUDE_CLI || 'claude';
 const CACHE_HOURS = Number(process.env.ASO_AI_CACHE_HOURS ?? 24);
 
 let cliAvailable;
+let cliShell = false; // only for npm's claude.cmd on Windows, which can't be started without one
 function hasCli() {
   if (cliAvailable === undefined) {
-    const r = spawnSync(CLI_BIN, ['--version'], { encoding: 'utf8', shell: process.platform === 'win32' });
-    cliAvailable = r.status === 0;
+    cliAvailable = spawnSync(CLI_BIN, ['--version'], { encoding: 'utf8' }).status === 0;
+    if (!cliAvailable && process.platform === 'win32') cliAvailable = cliShell = spawnSync(`"${CLI_BIN}" --version`, { encoding: 'utf8', shell: true }).status === 0;
   }
   return cliAvailable;
 }
@@ -82,14 +84,17 @@ function callCli({ system, prompt, schema, effort }) {
   const fullPrompt = schema
     ? `${prompt}\n\nReply with ONLY JSON matching this schema (no prose, no code fences): ${JSON.stringify(schema)}`
     : prompt;
+  hasCli(); // finds out whether a shell is needed
+  // A Windows shell cuts the command off at the first line break, so there the system prompt goes in with the prompt.
   const args = [
-    '-p', '--output-format', 'json', '--system-prompt', system,
+    '-p', '--output-format', 'json', '--system-prompt', cliShell ? 'Follow the instructions in the message.' : system,
     '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands',
     '--no-session-persistence', '--effort', effort,
   ];
   if (process.env.ASO_CLAUDE_CLI_MODEL) args.push('--model', process.env.ASO_CLAUDE_CLI_MODEL);
   return new Promise((resolve, reject) => {
-    const child = spawn(CLI_BIN, args, { cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32' });
+    const opts = { cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'] };
+    const child = cliShell ? spawn([CLI_BIN, ...args].map((a) => `"${a}"`).join(' '), { ...opts, shell: true }) : spawn(CLI_BIN, args, opts);
     let out = '';
     let err = '';
     const timer = setTimeout(() => { child.kill(); reject(new Error('Claude Code CLI timed out after 5 minutes')); }, 5 * 60e3);
@@ -109,7 +114,7 @@ function callCli({ system, prompt, schema, effort }) {
         usage: { input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), output: u.output_tokens || 0 },
       });
     });
-    child.stdin.end(fullPrompt);
+    child.stdin.end(cliShell ? `${system}\n\n${fullPrompt}` : fullPrompt);
   });
 }
 
@@ -127,14 +132,14 @@ Data notes: rank 1 = top, "-" = not in the results checked; pop = search popular
 Platform rules: iOS title 30, subtitle 30, keyword field 100 chars (comma-separated, no repeats of title/subtitle words). Google Play title 30, short description 80; the full description is indexed.
 Favour relevant keywords with high pop and low diff. Be concise: no preamble, no recap.`;
 
-/** Resolve which listing + country Claude should look at (defaults: first platform, first country). */
-export function pickScope(appId, { store, country } = {}) {
+/** Resolve which listing + country Claude should look at (defaults: first platform, first country). `all`: store and country can be 'all' too. */
+export function pickScope(appId, { store, country } = {}, all = false) {
   const app = q.getApp(appId);
   if (!app) throw new Error('App not found');
   const listings = q.listings(appId);
   const markets = q.markets(appId);
-  const listing = listings.find((l) => l.store === store) || listings[0];
-  const c = markets.includes(country) ? country : markets[0];
+  const listing = all && store === 'all' && listings.length > 1 ? bothStores(listings) : listings.find((l) => l.store === store) || listings[0];
+  const c = markets.includes(country) || (all && country === 'all' && markets.length) ? country : markets[0];
   if (!listing || !c) throw new Error('This app has no platform or country yet');
   return { app, listing, store: listing.store, country: c, listings, markets };
 }
@@ -178,28 +183,34 @@ function pickReviews(listingId, country, { max, chars, budget, lowFirst = false 
  * goes in; defaults suit a general question. Null/empty fields are dropped.
  */
 export function buildContext(appId, scope = {}, parts = {}) {
-  const p = { description: 800, keywords: true, competitors: true, reviews: { max: 15, chars: 220, budget: 3000 }, ...parts };
-  const { app, listing, store, country, listings, markets } = pickScope(appId, scope);
-  const snap = q.latestListingSnapshot(listing.id, country) || {};
+  const p = { description: 800, keywords: true, competitors: true, reviews: { max: 15, chars: 220, budget: 3000 }, performance: true, ...parts };
+  const { app, listing, store, country, listings, markets } = pickScope(appId, scope, p.all);
+  // With both stores or all countries: the first one's name and category, and the best-ranked keywords of them all.
+  const both = store === 'all', all = country === 'all', first = both ? listings[0] : listing;
+  const snap = q.latestListingSnapshot(first.id, all ? markets[0] : country) || {};
   const ctx = {
     app: {
       name: app.name,
-      store: store === 'ios' ? 'App Store' : 'Google Play',
-      country: country.toUpperCase(),
-      other_platforms: listings.filter((l) => l.store !== store).map((l) => l.store).join(', ') || undefined,
+      store: both ? 'App Store + Google Play' : store === 'ios' ? 'App Store' : 'Google Play',
+      country: all ? 'all countries' : country.toUpperCase(),
+      other_platforms: listings.filter((l) => !both && l.store !== store).map((l) => l.store).join(', ') || undefined,
       other_countries: markets.filter((m) => m !== country).map((m) => m.toUpperCase()).join(', ') || undefined,
-      title: snap.title || listing.name,
-      [store === 'ios' ? 'subtitle' : 'short_description']: snap.subtitle || undefined,
+      title: snap.title || first.name,
+      [first.store === 'ios' ? 'subtitle' : 'short_description']: snap.subtitle || undefined,
       description: p.description ? squash(snap.description, p.description) || undefined : undefined,
       category: snap.genre || undefined,
-      rating: snap.rating != null ? Number(snap.rating.toFixed(2)) : undefined,
-      ratings: snap.rating_count ?? undefined,
-      installs: snap.installs || undefined,
+      rating: snap.rating != null && !both && !all ? Number(snap.rating.toFixed(2)) : undefined,
+      ratings: both || all ? undefined : snap.rating_count ?? undefined,
+      installs: both || all ? undefined : snap.installs || undefined,
     },
   };
+  if (p.performance) ctx.performance = performanceLine(listing, country);
   if (p.keywords) {
-    ctx.keywords = q.keywords(appId, country, listing.id, store).map((k) => ({
-      term: k.term, rank: k.rank, rank_7d: k.rank_7d_at ? k.rank_7d : undefined, pop: k.popularity ?? undefined, diff: k.difficulty ?? undefined,
+    const list = (both ? listings : [listing]).flatMap((l) => (all ? markets : [country]).flatMap((m) => q.keywords(appId, m, l.id, l.store)
+      .map((k) => ({ ...k, where: [all && m.toUpperCase(), both && (l.store === 'ios' ? 'iOS' : 'Android')].filter(Boolean).join(', ') }))));
+    if (both || all) list.sort((a, b) => (a.rank ?? 999) - (b.rank ?? 999)).splice(30);
+    ctx.keywords = list.map((k) => ({
+      term: k.where ? `${k.term} (${k.where})` : k.term, rank: k.rank, rank_7d: k.rank_7d_at ? k.rank_7d : undefined, pop: k.popularity ?? undefined, diff: k.difficulty ?? undefined,
     }));
   }
   if (p.competitors) {
@@ -221,6 +232,7 @@ export function contextText(ctx) {
   if (a.subtitle) lines.push(`SUBTITLE: ${a.subtitle}`);
   if (a.short_description) lines.push(`SHORT DESCRIPTION: ${a.short_description}`);
   if (a.description) lines.push(`DESCRIPTION: ${a.description}`);
+  if (ctx.performance) lines.push(ctx.performance);
   if (ctx.keywords) {
     lines.push(`\nKEYWORDS (term|rank|rank 7d ago|pop|diff):`);
     lines.push(...(ctx.keywords.length ? ctx.keywords.map((k) => `${k.term}|${v(k.rank)}|${v(k.rank_7d)}|${v(k.pop)}|${v(k.diff)}`) : ['(none tracked)']));
@@ -245,6 +257,12 @@ export function appSizeLine(ctx) {
   const comp = (ctx.competitors || []).map((c) => c.ratings).filter((r) => r != null).sort((a, b) => a - b);
   const median = comp.length ? comp[Math.floor(comp.length / 2)] : null;
   return `APP SIZE: ${tier}${n != null ? ` (${n} ratings)` : ''}${median != null ? `; tracked competitors' median ${median} ratings` : ''}.`;
+}
+
+function projectionSchema(keys) {
+  const object = (properties) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
+  const figure = object(Object.fromEntries(['week1', 'week2', 'week3', 'week4', 'low', 'high'].map((k) => [k, { type: 'number' }])));
+  return object({ why: { type: 'string' }, watch: { type: 'array', items: { type: 'string' } }, figures: object(Object.fromEntries(keys.map((k) => [k, figure]))) });
 }
 
 const KEYWORD_SCHEMA = {
@@ -285,7 +303,7 @@ const KEYWORD_SCHEMA = {
 const TASKS = {
   keywords: {
     effort: 'medium', maxTokens: 8000, schema: KEYWORD_SCHEMA,
-    parts: { description: 1200, reviews: { max: 12, chars: 160, budget: 1600 } },
+    parts: { description: 1200, performance: false, reviews: { max: 12, chars: 160, budget: 1600 } },
     prompt: (c) => `${appSizeLine(c)}
 Suggest 20 NEW keywords (not in KEYWORDS) to target on ${c.app.store} ${c.app.country}, in the language people there search in.
 Match ambition to the app's size: a small app can't outrank apps with 10-100x its ratings, so favour specific long-tail phrases and niches
@@ -301,7 +319,7 @@ Keep each reason under 12 words.`,
     effort: 'medium', maxTokens: 10000,
     schema: (store, opts) => rewriteSchema(store, opts),
     // Keywords go in as the scored opportunity table instead of the plain list.
-    parts: (store) => ({ description: store === 'android' ? 3500 : 1500, keywords: false, reviews: { max: 6, chars: 140, budget: 700 } }),
+    parts: (store) => ({ description: store === 'android' ? 3500 : 1500, keywords: false, performance: false, reviews: { max: 6, chars: 140, budget: 700 } }),
     extra: (s) => opportunityTable(keywordOpportunities(s.app.id, s.store, s.country)),
     prompt: (c, _q, opts) => {
       const ios = c.app.store === 'App Store';
@@ -317,9 +335,38 @@ targets: each keyword you used and the field it's in. alternatives: 2 other ${io
   },
   reviews: {
     effort: 'low', maxTokens: 6000,
-    parts: { description: 0, competitors: false, reviews: { max: 120, chars: 280, budget: 14000, lowFirst: true } },
+    parts: { description: 0, competitors: false, performance: false, reviews: { max: 120, chars: 280, budget: 14000, lowFirst: true } },
     prompt: () => `Analyse REVIEWS (1-3★ are listed first). Markdown bullets under these headings: Sentiment (one line), Top complaints
 (ranked, with count and a short quote), What people love, Feature requests, Keyword ideas from reviewers' words, 3 next actions. Under 300 words.`,
+  },
+  projection: {
+    effort: 'medium', maxTokens: 8000,
+    parts: { all: true, description: 0, competitors: false, performance: false, reviews: false },
+    load: (s) => projectionData(s.listing, s.country),
+    schema: (_store, _opts, data) => projectionSchema(data.ready),
+    extra: (_s, data) => projectionTable(data),
+    prompt: (_c, _q, _opts, data) => {
+      const { from, until, figures } = projectionAsk(data);
+      return `Project the next 28 days (${from} to ${until}) of: ${figures}.
+week1-week4: that week's number in the unit shown. low, high: the range the whole 28 days (same unit) should land in about 4 times in 5.
+SIMPLE CALCULATION extends the recent level, weekday pattern and trend; its range is how far off it was on this app's own past.
+Start from it and move away only for a reason in the data: a recent jump that is holding or fading, keyword ranks moving, a listing change,
+users driving ad revenue. You may also allow for well-known yearly patterns (e.g. ad prices drop in January). Only narrow its range with good reason.
+The last 3 days can still rise as Google completes them, so don't read a dip there as a drop.
+why: 2-3 short plain sentences to the app's owner on what drives this projection, with the numbers behind it. Don't mention the calculation or these tables.
+watch: 2-3 things that could push it up or down, under 14 words each.`;
+    },
+    post: (out, { data }) => buildProjection(data, out),
+  },
+  projection_ask: {
+    effort: 'low', maxTokens: 4000,
+    parts: { all: true, description: 0, competitors: false, performance: false, reviews: false },
+    load: (s, question) => projectionQuestionData(s.listing, s.country, question),
+    extra: (_s, data) => projectionQuestionTable(data),
+    prompt: (_c, question) => `Question about the PROJECTION: ${question}
+Answer the app's owner directly in plain Markdown without headings, under 150 words, with the numbers behind it. Keep the projection as it is; for a
+"what if", give a rough effect and say it's rough. If this data can't answer it, say so; only name another report or tool if you're sure it shows that.
+Don't mention the calculation or these tables.`,
   },
   ask: {
     effort: 'low', maxTokens: 6000,
@@ -336,15 +383,16 @@ async function run(task, appId, scope, { question, force = false, options = {} }
   const p = provider();
   if (p === 'none') throw new Error(aiStatus().help);
   const def = TASKS[task];
-  const s = pickScope(appId, scope);
+  const s = pickScope(appId, scope, def.parts.all);
   const parts = typeof def.parts === 'function' ? def.parts(s.store) : def.parts;
   const ctx = buildContext(appId, { store: s.store, country: s.country }, parts);
   if (task === 'reviews' && !ctx.reviews?.length) {
     throw new Error(`No ${ctx.app.store} reviews stored yet for ${ctx.app.country}. Run a refresh first, or pick another country/platform.`);
   }
-  const schema = typeof def.schema === 'function' ? def.schema(s.store, options) : def.schema;
-  const extra = def.extra ? `\n\n${def.extra(s)}` : '';
-  const prompt = `<aso_data>\n${contextText(ctx)}${extra}\n</aso_data>\n\n${def.prompt(ctx, question, options)}`;
+  const data = def.load?.(s, question);
+  const schema = typeof def.schema === 'function' ? def.schema(s.store, options, data) : def.schema;
+  const extra = def.extra ? `\n\n${def.extra(s, data)}` : '';
+  const prompt = `<aso_data>\n${contextText(ctx)}${extra}\n</aso_data>\n\n${def.prompt(ctx, question, options, data)}`;
   const effort = effortFor(task);
   const model = p === 'api' ? MODEL : `cli:${process.env.ASO_CLAUDE_CLI_MODEL || 'default'}`;
   const hash = createHash('sha256').update(JSON.stringify([task, model, effort, SYSTEM, prompt])).digest('hex');
@@ -359,7 +407,7 @@ async function run(task, appId, scope, { question, force = false, options = {} }
   let result = schema ? parseJson(res.text) : res.text;
   const usage = { ...res.usage };
   if (def.post) {
-    result = await def.post(result, { scope: s, ctx, options, call, usage });
+    result = await def.post(result, { scope: s, ctx, options, call, usage, data });
   }
   const output = schema ? JSON.stringify(result) : result;
   const id = q.insertAiRun(appId, where, task, question ?? null, output, p, { hash, ...usage });
@@ -444,12 +492,16 @@ async function postRewrite(out, { scope, options, call, usage }) {
   };
 }
 
+function askTask(task, appId, scope, opts) {
+  if (!opts?.question?.trim()) throw new Error('Ask a question');
+  return run(task, appId, scope, { ...opts, question: opts.question.trim() });
+}
+
 export const tasks = {
   keywords: (appId, scope, opts) => run('keywords', appId, scope, opts),
   rewrite: (appId, scope, opts) => run('rewrite', appId, scope, opts),
   reviews: (appId, scope, opts) => run('reviews', appId, scope, opts),
-  ask: (appId, scope, opts) => {
-    if (!opts?.question?.trim()) throw new Error('Ask a question');
-    return run('ask', appId, scope, opts);
-  },
+  projection: (appId, scope, opts) => run('projection', appId, scope, opts),
+  ask: (appId, scope, opts) => askTask('ask', appId, scope, opts),
+  projection_ask: (appId, scope, opts) => askTask('projection_ask', appId, scope, opts),
 };

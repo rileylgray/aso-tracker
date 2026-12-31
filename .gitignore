@@ -5,4 +5,5 @@ data/
 !.env.example
 *.db
 *.db-*
+google-signin.json*
 .DS_Store

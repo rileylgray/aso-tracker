@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { q, appDetail } from './db.js';
 import * as tracker from './tracker.js';
 import * as ai from './ai.js';
+import * as google from './google.js';
+import { performance } from './performance.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 4321);
@@ -12,6 +14,12 @@ const REFRESH_HOURS = Number(process.env.ASO_REFRESH_HOURS ?? 24);
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
+// Google sends the browser back to http://127.0.0.1:PORT/?state=…&code=… after sign-in.
+app.get('/', async (req, res, next) => {
+  const { state, code, error } = req.query;
+  if (typeof state !== 'string' || !(code || error)) return next();
+  res.redirect(`/${await google.finishSignIn({ state, code: code && String(code), error: error && String(error) })}`);
+});
 app.use(express.static(path.join(root, 'public')));
 app.use('/vendor/chart.js', express.static(path.join(root, 'node_modules/chart.js/dist')));
 app.use('/vendor/marked', express.static(path.join(root, 'node_modules/marked/lib')));
@@ -37,17 +45,17 @@ const mustApp = (id) => {
   if (!a) throw fail('App not found', 404);
   return a;
 };
-/** Which platform listing + country a request is about (defaults: first of each). */
-const scope = (appId, src) => {
+/** Which platform listing + country a request is about (defaults: first of each). `all`: store=all and country=all are allowed. */
+const scope = (appId, src, all = false) => {
   try {
-    const s = ai.pickScope(appId, { store: src.store, country: src.country });
+    const s = ai.pickScope(appId, { store: src.store, country: src.country }, all);
     return { listing: s.listing, store: s.store, country: s.country };
   } catch (e) {
     throw fail(e.message);
   }
 };
 
-app.get('/api/status', h(() => ({ refresh: tracker.refreshStatus(), ai: { ...ai.aiStatus(), usage_30d: q.aiUsage(30) }, refresh_hours: REFRESH_HOURS })));
+app.get('/api/status', h(() => ({ refresh: tracker.refreshStatus(), ai: { ...ai.aiStatus(), usage_30d: q.aiUsage(30) }, google: google.status(), refresh_hours: REFRESH_HOURS })));
 app.get('/api/overview', h(() => tracker.overview()));
 
 // ---- apps, platforms, countries ---------------------------------------------------
@@ -68,6 +76,24 @@ app.post('/api/apps/:id/refresh', h((req) => {
   tracker.refreshAll({ onlyAppId: mustApp(req.params.id).id }); // runs in background
   return tracker.refreshStatus();
 }));
+
+// ---- Firebase + AdMob (optional) -------------------------------------------------------
+app.post('/api/google/connect', h((req) => {
+  // Google returns the browser to 127.0.0.1, so this only works on the computer running the tracker.
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(req.hostname)) throw fail(`Open http://127.0.0.1:${PORT} on the computer running the tracker to sign in to Google.`);
+  return { url: google.beginSignIn({ sources: req.body?.sources, returnTo: req.body?.return_to, redirectUri: `http://127.0.0.1:${PORT}` }) };
+}));
+app.delete('/api/google', h(async () => { await google.disconnect(); }));
+app.post('/api/google/rediscover', h(() => { google.sync({ rediscover: true }).catch(() => {}); }));
+app.get('/api/apps/:id/performance', h((req) => {
+  const a = mustApp(req.params.id);
+  const s = scope(a.id, req.query, true);
+  const days = [7, 28, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 28;
+  const st = google.status();
+  return { google: st, linked: (s.listing.listings || [s.listing]).some(({ id }) => q.googleLinks(id).some((l) => l.external_id)), ...(st.connected ? performance(s.listing, s.country, days) : { sources: [] }) };
+}));
+app.get('/api/apps/:id/google', h((req) => google.appLinks(mustApp(req.params.id).id)));
+app.put('/api/apps/:id/google', h((req) => { google.chooseLink(mustApp(req.params.id).id, req.body?.store, req.body?.source, req.body?.external_id); }));
 
 // Listing + competitor snapshots for one platform/country (history tab).
 app.get('/api/apps/:id/history', h((req) => {
@@ -150,7 +176,7 @@ app.get('/api/apps/:id/ai', h((req) => q.aiRuns(mustApp(req.params.id).id)));
 app.post('/api/apps/:id/ai/:task', h(async (req) => {
   const a = mustApp(req.params.id);
   const task = req.params.task;
-  if (!['keywords', 'rewrite', 'reviews', 'ask'].includes(task)) throw fail('Unknown AI task');
+  if (!['keywords', 'rewrite', 'reviews', 'projection', 'projection_ask', 'ask'].includes(task)) throw fail('Unknown AI task');
   const { store, country, question, force, include_description } = req.body || {};
   const out = await ai.tasks[task](a.id, { store, country }, { question, force: !!force, options: { includeDescription: !!include_description } });
   return { ...out, provider: ai.provider() };

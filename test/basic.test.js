@@ -107,6 +107,11 @@ test('server starts and answers /api/status', async () => {
     assert.ok(body, 'server did not respond');
     assert.equal(body.refresh.running, false);
     assert.deepEqual(await fetch(`http://127.0.0.1:${port}/api/apps`).then((r) => r.json()), []);
+    // Google is optional: off by default, and a stray sign-in link just leads home.
+    assert.equal(body.google.connected, false);
+    const back = await fetch(`http://127.0.0.1:${port}/?state=made-up&code=x`, { redirect: 'manual' });
+    assert.deepEqual([back.status, back.headers.get('location')], [302, '/#/']);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
   } finally {
     child.kill();
   }
