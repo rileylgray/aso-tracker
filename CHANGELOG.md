@@ -2,7 +2,7 @@
 
 All notable changes to this project are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-31
 
 - New **Performance** tab: connect your own Firebase and/or AdMob to see new users, active users and ad revenue
   under your keyword ranks, with listing and version changes marked. Works with either one or both, and shows only
