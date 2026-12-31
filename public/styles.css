@@ -283,5 +283,7 @@ tr.group-start td { border-top: 2px solid var(--border); }
 .outlook { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 24px 32px; margin-top: 12px; }
 .outlook > div { min-width: 0; }
 .outlook .value { font-size: 26px; font-weight: 650; line-height: 1.25; margin-top: 2px; }
+#projectionAsk .md { max-width: 75ch; margin-top: 8px; }
+#projectionAsk .md :is(h1, h2, h3) { font-size: 14px; margin: 12px 0 4px; }
 .outlook-read { margin: 6px 0 0 56px; min-height: 1.5em; }
 .tl .ahead { stroke-dasharray: 5 5; }

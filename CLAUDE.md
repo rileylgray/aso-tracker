@@ -36,10 +36,12 @@ data. Use `search_store` for live checks; use `add_keywords`, `add_country` etc.
 - `src/google.js`: optional Firebase (Analytics Data/Admin APIs) + AdMob (mediation report): OAuth sign-in with the
   user's own keys, app matching, daily sync. The sign-in is saved in `data/google-signin.json`; never return it or the
   keys from the API. `src/performance.js` combines the numbers with ranks. Every view must work with Firebase only,
-  AdMob only, or both (`LAYOUTS` in `public/app.js`). Tests use `test/fake-google.js`.
+  AdMob only, or both (`LAYOUTS` in `public/app.js`), and for store and country `all` (`bothStores`), which only the
+  Performance tab, projections and the `performance` MCP tool take. Save fetched numbers only through `q.saveMetrics`: it
+  drops them if the match changed meanwhile. Tests use `test/fake-google.js`.
 - Projections are made by Claude, only when the user presses the button (`TASKS.projection` in ai.js); never run one
-  automatically. `projectionData` / `projectionTable` / `buildProjection` in performance.js prepare the numbers and turn
-  Claude's weekly totals into days. `src/projection.js` is the pure arithmetic Claude starts from (level + weekday
+  automatically, and the same goes for questions about one (`TASKS.projection_ask`). `projectionData` / `projectionTable` /
+  `buildProjection` in performance.js prepare the numbers and turn Claude's weekly totals into days. `src/projection.js` is the pure arithmetic Claude starts from (level + weekday
   pattern + fading trend, range from replays on past weeks); tests check that real totals land in its range about 4 times in 5.
 - `src/listing.js`: per-platform field limits + policy rules (`RULES`), keyword-field cleanup, `checkListing`.
   Used by the rewrite task (`TASKS.rewrite` + `postRewrite` in ai.js) and the `check_listing` MCP tool. Update

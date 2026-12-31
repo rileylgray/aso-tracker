@@ -56,17 +56,17 @@ server.registerTool('keyword_rank_history', {
 });
 
 server.registerTool('performance', {
-  description: 'New users and activity (Firebase) and/or ad revenue (AdMob) for one listing in one country, next to its keywords in the top 10: totals, previous period, daily rows, countries (tracked or not) and listing changes. Only the sources the user connected are present.',
-  inputSchema: { app_id: appId, store: store.optional(), country: country.optional(), days: z.number().int().min(7).max(90).optional().describe('Default 28') },
+  description: 'New users and activity (Firebase) and/or ad revenue (AdMob) for one listing or both stores together, in one country or all countries together, next to its keywords in the top 10: totals, previous period, daily rows, countries (tracked or not) and listing changes. Only the sources the user connected are present.',
+  inputSchema: { app_id: appId, store: z.enum(['ios', 'android', 'all']).optional().describe('ios = App Store, android = Google Play, all = both together'), country: country.optional().describe('2-letter country code, or "all" for every country together, tracked or not'), days: z.number().int().min(7).max(90).optional().describe('Default 28') },
 }, async ({ app_id, store, country, days }) => {
   if (!google.status().connected) return text('Firebase / AdMob aren\'t connected. The user can connect them in the dashboard: any app → Performance tab.');
-  const s = pickScope(app_id, { store, country: country?.toLowerCase() });
+  const s = pickScope(app_id, { store, country: country?.toLowerCase() }, true);
   const p = performance(s.listing, s.country, days ?? 28);
   if (!p.sources.length) return text(`No Firebase or AdMob numbers for ${s.app.name} on ${s.store} yet`);
   const cols = ['date', 'top10', ...(p.sources.includes('firebase') ? ['new_users', 'active_users'] : []), ...(p.sources.includes('admob') ? ['revenue', 'impressions'] : [])];
   const short = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v * 100) / 100 : v]));
   return text({
-    store: s.store, country: s.country, from: p.from, to: p.to, ...(p.sources.includes('admob') ? { currency: p.currency } : {}),
+    store: s.store, country: s.country, from: p.from, to: p.to, ...(p.sources.includes('admob') ? { currency: p.currency } : {}), ...(Object.keys(p.only).length ? { only_from: p.only } : {}),
     totals: short(p.totals), previous_period: short(p.previous), changes: p.changes.map((c) => [c.date, c.label]),
     countries: p.countries.map(({ position, ...c }) => short(c)),
     daily: [cols, ...p.series.map((d) => cols.map((c) => (typeof d[c] === 'number' ? Math.round(d[c] * 100) / 100 : d[c])))],

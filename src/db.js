@@ -190,6 +190,11 @@ addColumns('ai_runs', { input_hash: 'TEXT', input_tokens: 'INTEGER', output_toke
 db.exec('CREATE INDEX IF NOT EXISTS idx_ai_hash ON ai_runs(app_id, input_hash, created_at)');
 
 const stmt = (sql) => db.prepare(sql);
+/** All or nothing, with other processes (dashboard, CLI, MCP server) kept out until it's done. */
+function transaction(fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try { fn(); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
 
 // daily_metrics columns by source; the first one tells whether the source has data.
 export const METRICS = {
@@ -320,6 +325,9 @@ export const q = {
   aiRuns: (appId, limit = 30) => stmt('SELECT * FROM ai_runs WHERE app_id = ? ORDER BY created_at DESC, id DESC LIMIT ?').all(appId, limit),
   lastAiRun: (appId, kind, store, country) => stmt(`
     SELECT * FROM ai_runs WHERE app_id = ? AND kind = ? AND store = ? AND country = ? ORDER BY created_at DESC, id DESC LIMIT 1`).get(appId, kind, store, country),
+  /** Later runs of one kind for the same listing + country, oldest first. */
+  aiRunsAfter: (runId, appId, kind, store, country) => stmt(`
+    SELECT * FROM ai_runs WHERE id > ? AND app_id = ? AND kind = ? AND store = ? AND country = ? ORDER BY id`).all(runId, appId, kind, store, country),
   aiUsage: (days = 30) => stmt(`
     SELECT COUNT(*) AS runs, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens
     FROM ai_runs WHERE created_at >= datetime('now', ?)`).get(`-${days} days`),
@@ -328,42 +336,48 @@ export const q = {
   setBundleId: (listingId, bundleId) => stmt('UPDATE listings SET bundle_id = ? WHERE id = ?').run(bundleId, listingId),
   googleLinks: (listingId) => stmt('SELECT * FROM google_links WHERE listing_id = ?').all(listingId),
   /** Point a listing at a Firebase / AdMob app ('' = not used). Drops numbers from whatever it pointed at before. */
-  setGoogleLink: (listingId, source, externalId, matchedBy) => {
+  setGoogleLink: (listingId, source, externalId, matchedBy) => transaction(() => {
     q.clearMetrics(listingId, source);
     stmt(`INSERT INTO google_links (listing_id, source, external_id, matched_by) VALUES (?, ?, ?, ?)
       ON CONFLICT(listing_id, source) DO UPDATE SET external_id = excluded.external_id, matched_by = excluded.matched_by, synced_to = NULL`).run(listingId, source, externalId, matchedBy);
-  },
+  }),
   deleteGoogleLink: (listingId, source) => stmt('DELETE FROM google_links WHERE listing_id = ? AND source = ?').run(listingId, source),
-  setSynced: (listingId, source, day) => stmt('UPDATE google_links SET synced_to = ? WHERE listing_id = ? AND source = ?').run(day, listingId, source),
   clearMetrics: (listingId, source, from = '', to = '9999') => stmt(`
     UPDATE daily_metrics SET ${METRICS[source].map((c) => `${c} = NULL`).join(', ')}
     WHERE listing_id = ? AND date BETWEEN ? AND ?`).run(listingId, from, to),
-  /** Replace one source's numbers for a date range. rows: [{ date, country, ...columns of that source }] */
-  replaceMetrics: (listingId, source, from, to, rows) => {
+  /**
+   * Save what was fetched for a link: replaces its numbers from `from` to `to` and marks it synced up to there.
+   * rows: [{ date, country, ...columns of that source }]. Saves nothing if the match was changed (here or in another
+   * process) since `link` was read, because the numbers are then another app's, or only part of what's needed.
+   */
+  saveMetrics: ({ listing_id: listingId, source, external_id: app, synced_to: before }, from, to, rows) => transaction(() => {
+    const marked = stmt(`UPDATE google_links SET synced_to = ? WHERE listing_id = ? AND source = ? AND external_id = ? AND synced_to IS ?`).run(to, listingId, source, app, before);
+    if (!marked.changes) return;
     const cols = METRICS[source];
     const insert = stmt(`INSERT INTO daily_metrics (listing_id, date, country, ${cols.join(', ')}) VALUES (?, ?, ?, ${cols.map(() => '?').join(', ')})
       ON CONFLICT(listing_id, date, country) DO UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}`);
-    db.exec('BEGIN');
-    try {
-      q.clearMetrics(listingId, source, from, to);
-      for (const r of rows) insert.run(listingId, r.date, r.country, ...cols.map((c) => r[c] ?? 0));
-      db.exec('COMMIT');
-    } catch (e) { db.exec('ROLLBACK'); throw e; }
-  },
-  dailyMetrics: (listingId, country, from, to) => stmt(`
-    SELECT * FROM daily_metrics WHERE listing_id = ? AND country = ? AND date BETWEEN ? AND ? ORDER BY date`).all(listingId, country, from, to),
+    q.clearMetrics(listingId, source, from, to);
+    for (const r of rows) insert.run(listingId, r.date, r.country, ...cols.map((c) => r[c] ?? 0));
+  }),
+  // These four add up a list of listings (one platform, or both), and take 'all' for every country together.
+  /** Totals per day for a date range. */
+  dailyTotals: (listingIds, country, from, to) => stmt(`
+    SELECT date, ${SUMS} FROM daily_metrics WHERE listing_id IN (SELECT value FROM json_each(?)) AND ? IN (country, 'all') AND date BETWEEN ? AND ?
+    GROUP BY date ORDER BY date`).all(JSON.stringify(listingIds), country, from, to),
   /** Totals per country for a date range. */
-  metricTotals: (listingId, from, to) => stmt(`
-    SELECT country, ${SUMS} FROM daily_metrics WHERE listing_id = ? AND date BETWEEN ? AND ? GROUP BY country`).all(listingId, from, to),
+  metricTotals: (listingIds, from, to) => stmt(`
+    SELECT country, ${SUMS} FROM daily_metrics WHERE listing_id IN (SELECT value FROM json_each(?)) AND date BETWEEN ? AND ?
+    GROUP BY country`).all(JSON.stringify(listingIds), from, to),
+  /** Every rank check since a day, oldest first. */
+  rankChecks: (listingIds, country, since) => stmt(`
+    SELECT r.keyword_id, r.listing_id, date(r.checked_at) AS date, r.rank FROM rankings r JOIN keywords k ON k.id = r.keyword_id
+    WHERE r.listing_id IN (SELECT value FROM json_each(?)) AND ? IN (k.country, 'all') AND r.checked_at >= ?
+    ORDER BY r.checked_at, r.id`).all(JSON.stringify(listingIds), country, since),
+  firstRankDay: (listingIds, country) => stmt(`
+    SELECT date(MIN(r.checked_at)) AS d FROM rankings r JOIN keywords k ON k.id = r.keyword_id
+    WHERE r.listing_id IN (SELECT value FROM json_each(?)) AND ? IN (k.country, 'all')`).get(JSON.stringify(listingIds), country).d,
   /** First day a source has numbers for, in any country (null = none at all). */
   firstMetricDay: (listingId, source) => stmt(`SELECT MIN(date) AS d FROM daily_metrics WHERE listing_id = ? AND ${METRICS[source][0]} IS NOT NULL`).get(listingId).d,
-  /** Every rank check in one country on one listing since a day, oldest first. */
-  rankChecks: (listingId, country, since) => stmt(`
-    SELECT r.keyword_id, date(r.checked_at) AS date, r.rank FROM rankings r JOIN keywords k ON k.id = r.keyword_id
-    WHERE r.listing_id = ? AND k.country = ? AND r.checked_at >= ? ORDER BY r.checked_at, r.id`).all(listingId, country, since),
-  firstRankDay: (listingId, country) => stmt(`
-    SELECT date(MIN(r.checked_at)) AS d FROM rankings r JOIN keywords k ON k.id = r.keyword_id
-    WHERE r.listing_id = ? AND k.country = ?`).get(listingId, country).d,
 
   // ---- meta --------------------------------------------------------------------------
   getMeta: (key) => stmt('SELECT value FROM meta WHERE key = ?').get(key)?.value,

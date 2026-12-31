@@ -118,7 +118,7 @@ App  (e.g. "Habit Tracker")
 | Popularity estimate | keyword (country) × platform |
 | Rating, rating count, version, title, subtitle | platform × country |
 | Reviews | platform × country (filterable to "all countries") |
-| New users, activity and ad revenue (optional) | platform × country × day |
+| New users, activity and ad revenue (optional) | platform × country × day (or both platforms and all countries together) |
 | Competitor metadata and ranks | competitor (platform) × country |
 
 **Metrics**
@@ -271,7 +271,9 @@ Restart Claude Desktop. The MCP server reads the same `data/aso-tracker.db`, so 
 
 Optional. See whether better rankings actually bring in users and money: the **Performance** tab charts your
 **new users** (Firebase) and **ad revenue** (AdMob) under your keyword ranks, with every name, subtitle and version
-change marked. **Either one is enough.** The tab, the Overview and Settings only show what you use.
+change marked. **Either one is enough.** The tab, the Overview and Settings only show what you use. Pick **All** next to
+your stores to add the App Store and Google Play up, and **All** next to your countries to add every country up, including
+ones you don't track.
 
 ![Performance tab: new users, daily active users, ad revenue and eCPM, with keywords in the top 10, new users and ad revenue charted on one timeline, and Claude's projection for the next 28 days](docs/performance.png)
 <sub>Performance tab with both connected (sample data).</sub>
@@ -281,27 +283,40 @@ into the same SQLite file as everything else.
 
 **Set it up once (about 10 minutes):**
 
-1. **Pick or create a project** in the [Google Cloud console](https://console.cloud.google.com/projectcreate). It's
-   free, and it doesn't have to be your Firebase project.
-2. **Enable the APIs** for what you use:
-   - Firebase: [Google Analytics Data API](https://console.cloud.google.com/apis/library/analyticsdata.googleapis.com)
-     and [Google Analytics Admin API](https://console.cloud.google.com/apis/library/analyticsadmin.googleapis.com)
-   - AdMob: [AdMob API](https://console.cloud.google.com/apis/library/admob.googleapis.com)
-3. **Set up the sign-in screen** in [Google Auth Platform](https://console.cloud.google.com/auth/overview): any app
-   name, audience **External**. Then, under [Audience](https://console.cloud.google.com/auth/audience), click
-   **Publish app** so the status is **In production**. Don't skip this: while it says *Testing*, Google signs you
-   out every 7 days.
-4. **Create your keys:** [Clients](https://console.cloud.google.com/auth/clients) → *Create client* → type
-   **Desktop app**. Put both values in a file called `.env` in the `aso-tracker` folder and restart:
+1. **Create your keys** in Google's [Personal mode](https://console.cloud.google.com/auth/overview/personal). Use the
+   Google account that can see your Firebase and AdMob apps, because only that account will be able to sign in. Choose
+   *Create a new project* (it's free, and separate from your Firebase project), application type **Desktop app**, any
+   name, and press *Continue*. Then put both values in a file called `.env` in the `aso-tracker` folder:
 
    ```
    GOOGLE_CLIENT_ID=...
    GOOGLE_CLIENT_SECRET=...
    ```
-5. **Sign in:** open any app → **Performance**, tick what you use and click **Connect Google**. Do this in a browser
-   on the computer running the tracker, with the Google account that can see your Firebase and AdMob apps. Google
-   will say it hasn't verified the app. That's expected, because the app is your own: choose *Advanced* → *Go to …*,
-   and leave the boxes ticked.
+2. **Enable the APIs** for what you use, in that same project:
+   - Firebase: [Google Analytics Data API](https://console.cloud.google.com/apis/library/analyticsdata.googleapis.com)
+     and [Google Analytics Admin API](https://console.cloud.google.com/apis/library/analyticsadmin.googleapis.com)
+   - AdMob: [AdMob API](https://console.cloud.google.com/apis/library/admob.googleapis.com)
+3. **Sign in:** restart the tracker, open any app → **Performance**, tick what you use and click **Connect Google**. Do
+   this in a browser on the computer running the tracker, and leave the boxes Google shows ticked.
+
+<details>
+<summary><b>Your project already has a sign-in screen, or you need another Google account?</b> Use an External app</summary>
+
+Personal mode only works for a project without a sign-in screen, and Google can't switch an existing one to it. An
+External app works too, with more steps:
+
+1. In [Google Auth Platform](https://console.cloud.google.com/auth/overview), set up the sign-in screen with audience
+   **External**. Under [Audience](https://console.cloud.google.com/auth/audience), add the Google account you'll sign in
+   with as a **test user**.
+2. Under [Clients](https://console.cloud.google.com/auth/clients), create a client of type **Desktop app** and use its
+   keys in step 1 above. When you sign in, Google says it hasn't verified the app. That's expected, because the app is
+   your own.
+3. While the app is in *Testing*, Google signs you out every 7 days. To stop that, press **Publish app** under Audience.
+   Google first wants a home page and a privacy policy link under
+   [Branding](https://console.cloud.google.com/auth/branding), and their domains under *Authorized domains*. Then sign in
+   once more.
+
+</details>
 
 Your apps are matched automatically by store ID, package name or bundle ID, and the last 180 days are filled in. If
 one isn't matched (usually an AdMob app that isn't linked to its store listing), pick it in **Settings → Google data**.
@@ -328,8 +343,10 @@ or the two that fit if you use one source). It needs Claude connected ([section 
 - **Only when you press it.** Nothing is projected in the background. Claude's answer is saved and stays on the tab until
   its 28 days are over; **Project again** makes a new one.
 - **You get** a number and a likely range for each figure, where the current month is heading, why, and what could change it.
-- **What Claude gets:** weekly totals for up to 26 weeks, the last 28 days, your keyword ranks in that country and your
-  listing changes. That's one small request, about 3.6k input and 0.6k output tokens. Pressing the button sends these
+- **Ask about it** in the box under the projection, e.g. *"What if I reach the top 3 for my best keyword?"* Claude answers
+  from the projection and the numbers behind it. Each question is one small request, and the answers stay with that projection.
+- **What Claude gets:** weekly totals for up to 26 weeks, the last 28 days, your keyword ranks in that country (with **All**, the 30
+  best-ranked across your countries) and your listing changes. That's one small request, about 3.6k input and 0.6k output tokens. Pressing the button sends these
   numbers to Claude.
 - **How it stays grounded:** your computer first works out a simple projection from your recent level, trend and weekday
   pattern, with a range based on how far off that method was on your own past. Claude starts there and adjusts for what
@@ -404,8 +421,8 @@ what you need:
 | A keyword shows `–` everywhere | It isn't in the top 200 (iOS) / 250 (Play) results. Try a more specific long-tail phrase. |
 | Google Play rating shows `–` for a country | Play doesn't show a rating there yet (too few ratings in that country). |
 | Google: `redirect_uri_mismatch` | Your Google client isn't of type **Desktop app**. Create one that is and update `.env`. |
-| "Google signed you out" every week | Your Google app is still in *Testing*. Set it to **In production** ([step 3](#7-connect-firebase-and-admob)), then sign in once more. |
-| Google: "Access blocked" when signing in | The app is in *Testing* and your account isn't a test user. Set it to **In production**. |
+| "Google signed you out" every week | Your Google app is in *Testing*. Create new keys in Personal mode, or publish the app ([section 7](#7-connect-firebase-and-admob)), then sign in once more. |
+| Google: "Access blocked" when signing in | The app is in *Testing* and your account isn't a test user: add it under [Audience](https://console.cloud.google.com/auth/audience). In Personal mode, sign in with the account that created the keys. |
 | "The … API is turned off in your Google Cloud project" | Enable it ([step 2](#7-connect-firebase-and-admob)), wait a few minutes, then click **Refresh**. |
 | "Not matched" in the Performance tab | Pick the app in **Settings → Google data**. If it isn't listed, check you signed in with the right Google account. |
 | Ad revenue is lower than expected | Revenue from ad networks outside AdMob isn't included. |

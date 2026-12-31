@@ -224,6 +224,7 @@ async function matchListings(source, listings) {
       if (key && !l.bundle_id) q.setBundleId(l.id, key);
     }
     const app = key && candidates.find((a) => a.key?.toLowerCase() === key.toLowerCase());
+    if (q.googleLinks(l.id).some((x) => x.source === source)) continue; // you picked one during that lookup
     if (app) q.setGoogleLink(l.id, source, app.id, source === 'firebase' && l.store === 'ios' ? 'bundle_id' : 'store_id');
   }
 }
@@ -248,7 +249,7 @@ const FETCH = {
         rows.push(...r.rows);
         total = r.rowCount;
       }
-      store(link, 'firebase', from, to, rows.map(({ dimensionValues: [d, c], metricValues: m }) => ({
+      store(link, from, to, rows.map(({ dimensionValues: [d, c], metricValues: m }) => ({
         date: dashed(d.value), country: country(c.value),
         new_users: Number(m[0].value), active_users: Number(m[1].value), sessions: Number(m[2].value), engagement_secs: Number(m[3].value),
       })));
@@ -259,6 +260,7 @@ const FETCH = {
     // ca-app-pub-123~456 belongs to accounts/pub-123
     const account = `accounts/${links[0].external_id.match(/pub-\d+/)[0]}`;
     const ids = [...new Set(links.map((l) => l.external_id))];
+    const rows = [];
     for (let start = from; start <= to; start = addDays(start, 30)) { // reports stop at 100,000 rows
       const end = [addDays(start, 29), to].sort()[0];
       const date = (d) => { const [year, month, day] = d.split('-').map(Number); return { year, month, day }; };
@@ -271,24 +273,25 @@ const FETCH = {
         },
       })).flatMap((part) => (part.row ? [part.row] : []));
       // The mediation report covers every ad network you run through AdMob, AdMob's own included.
-      let rows = await report('mediationReport');
-      if (!rows.length) rows = await report('networkReport');
-      for (const link of links) {
-        store(link, 'admob', start, end, rows.filter((r) => r.dimensionValues.APP.value === link.external_id).map(({ dimensionValues: d, metricValues: m }) => ({
+      let part = await report('mediationReport');
+      if (!part.length) part = await report('networkReport');
+      for (const { dimensionValues: d, metricValues: m } of part) {
+        rows.push({ app: d.APP.value, numbers: {
           date: dashed(d.DATE.value), country: country(d.COUNTRY?.value),
           revenue: Number(m.ESTIMATED_EARNINGS?.microsValue || 0) / 1e6,
           impressions: Number(m.IMPRESSIONS?.integerValue || 0),
           ad_requests: Number(m.AD_REQUESTS?.integerValue || 0),
           matched_requests: Number(m.MATCHED_REQUESTS?.integerValue || 0),
-        })));
+        } });
       }
     }
+    for (const link of links) store(link, from, to, rows.filter((r) => r.app === link.external_id).map((r) => ({ ...r.numbers })));
   },
 };
 
 const startDay = (link, to) => (link.synced_to ? addDays(link.synced_to, 1 - OVERLAP_DAYS) : addDays(to, 1 - BACKFILL_DAYS));
 
-function store(link, source, from, to, rows) {
+function store(link, from, to, rows) {
   // Several unknown countries can fold into one "zz" row per day.
   const merged = new Map();
   for (const r of rows) {
@@ -297,7 +300,7 @@ function store(link, source, from, to, rows) {
     if (!have) merged.set(key, r);
     else for (const k of Object.keys(r)) if (typeof r[k] === 'number') have[k] += r[k];
   }
-  q.replaceMetrics(link.listing_id, source, from, to, [...merged.values()]);
+  q.saveMetrics(link, from, to, [...merged.values()]);
 }
 
 // ---- sync -----------------------------------------------------------------------------------
@@ -331,7 +334,6 @@ async function runSync({ onlyAppId, rediscover = false } = {}) {
       await matchListings(source, listings);
       const links = listings.flatMap((l) => q.googleLinks(l.id)).filter((x) => x.source === source && x.external_id);
       if (links.length) await FETCH[source](links, to);
-      for (const l of links) q.setSynced(l.listing_id, source, to);
       setFound(source, { error: null });
     } catch (e) {
       if (e.code === 'expired') return [e.message]; // the banner says what to do

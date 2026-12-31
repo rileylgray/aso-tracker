@@ -37,6 +37,22 @@ async function reset() {
   db.exec('DELETE FROM google_links; DELETE FROM daily_metrics;');
 }
 
+// A stand-in for the Claude API. One for all tests, since the client keeps the first `fetch` it sees.
+const asked = [];
+let answer;
+const claude = async (url, init) => {
+  assert.match(String(url), /^https:\/\/api\.anthropic\.com\//);
+  asked.push(JSON.parse(init.body));
+  const text = typeof answer === 'string' ? answer : JSON.stringify(answer);
+  return Response.json({ id: 'msg', type: 'message', role: 'assistant', model: 'test', stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { input_tokens: 900, output_tokens: 300 } });
+};
+const withClaude = async (fn) => {
+  Object.assign(process.env, { ASO_AI_PROVIDER: 'api', ANTHROPIC_API_KEY: 'test-key' });
+  const real = globalThis.fetch;
+  globalThis.fetch = claude;
+  try { return await fn(await import('../src/ai.js')); } finally { globalThis.fetch = real; }
+};
+
 test('nothing happens, and nothing is requested, until Google is connected', async () => {
   globalThis.fetch = () => { throw new Error('no requests expected'); };
   assert.deepEqual(await google.sync(), []);
@@ -159,19 +175,55 @@ test('matches can be changed or switched off by hand', async () => {
   assert.throws(() => google.chooseLink(appId, 'ios', 'admob', IDS.adAndroid), /isn't on the connected/);
 });
 
-test('projections: Claude makes them, only when asked, from whichever source is there', async () => {
-  process.env.ASO_AI_PROVIDER = 'api';
-  process.env.ANTHROPIC_API_KEY = 'test-key';
-  const { tasks } = await import('../src/ai.js');
-  const asked = [];
-  let answer;
-  const claude = async (url, init) => {
-    assert.match(String(url), /^https:\/\/api\.anthropic\.com\//);
-    asked.push(JSON.parse(init.body));
-    return Response.json({ id: 'msg', type: 'message', role: 'assistant', model: 'test', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(answer) }], usage: { input_tokens: 900, output_tokens: 300 } });
+test('a match changed while numbers are loading never mixes two apps', async () => {
+  const others = { firebase: IDS.fbOther, admob: IDS.adOther }, mine = { firebase: IDS.fbIos, admob: IDS.adIos };
+  const numbers = (_m, _c, _d, app) => (Object.values(others).includes(app) ? 3 : 10);
+  /** Do something once, while the first report of a source is on its way. */
+  const whileLoading = (source, act) => {
+    let done = false;
+    return (url) => { if (done || !(source === 'firebase' ? /runReport/ : /mediationReport/).test(url)) return; done = true; act(); };
   };
-  const withClaude = async (fn) => { const real = globalThis.fetch; globalThis.fetch = claude; try { return await fn(); } finally { globalThis.fetch = real; } };
-  const project = (opts) => withClaude(() => tasks.projection(appId, { store: 'ios', country: 'us' }, opts));
+  const total = (source) => { const { totals } = performance(listing(ios), 'us', 90); return source === 'firebase' ? totals.new_users : totals.revenue; };
+  for (const source of ['firebase', 'admob']) {
+    const choose = (id) => google.chooseLink(appId, 'ios', source, id);
+
+    await reset();
+    await connect({ numbers, during: whileLoading(source, () => choose(others[source])) });
+    await google.sync();
+    assert.equal(total(source), 90 * 3, `${source}: changed during the first load`);
+
+    choose(mine[source]);
+    await google.sync();
+    assert.equal(total(source), 90 * 10);
+    globalThis.fetch = fakeGoogle({ numbers, during: whileLoading(source, () => choose(others[source])) });
+    await google.sync();
+    await google.sync();
+    assert.equal(total(source), 90 * 3, `${source}: changed during a daily update`);
+
+    globalThis.fetch = fakeGoogle({ numbers, during: whileLoading(source, () => { choose(''); choose(others[source]); }) });
+    await google.sync();
+    await google.sync();
+    assert.equal(total(source), 90 * 3, `${source}: switched off and on again keeps all its days`);
+
+    globalThis.fetch = fakeGoogle({ numbers, during: whileLoading(source, () => choose('')) });
+    await google.sync();
+    assert.deepEqual(performance(listing(ios), 'us', 90).sources, [source === 'firebase' ? 'admob' : 'firebase'], `${source}: switched off stays off`);
+    assert.equal(db.prepare(`SELECT COUNT(${source === 'firebase' ? 'new_users' : 'revenue'}) AS n FROM daily_metrics WHERE listing_id = ?`).get(ios).n, 0);
+  }
+
+  await reset();
+  db.prepare('UPDATE listings SET bundle_id = NULL WHERE id = ?').run(ios);
+  let picked = false;
+  await connect({ numbers, during: (url) => { if (!picked && url.startsWith('itunes.apple.com')) { picked = true; google.chooseLink(appId, 'ios', 'firebase', IDS.fbOther); } } });
+  await google.sync();
+  assert.equal(picked, true);
+  assert.deepEqual([linkOf(ios, 'firebase').external_id, linkOf(ios, 'firebase').matched_by], [IDS.fbOther, 'manual'], 'your pick wins over automatic matching');
+  await reset();
+  await connect();
+});
+
+test('projections: Claude makes them, only when asked, from whichever source is there', async () => {
+  const project = (opts) => withClaude(({ tasks }) => tasks.projection(appId, { store: 'ios', country: 'us' }, opts));
   const state = () => performance(listing(ios), 'us', 7).projection;
   const week = (w, low, high) => ({ week1: w, week2: w, week3: w, week4: w, low, high });
 
@@ -245,6 +297,103 @@ test('ranks and listing changes line up with the numbers', async () => {
   assert.deepEqual(p.changes, [{ date: google.addDays(to, -3), label: 'Version 1.1, Subtitle changed' }]);
   const us = p.countries.find((c) => c.country === 'us');
   assert.deepEqual([us.keywords, us.top10], [1, 1]);
+});
+
+test('"all" adds every country up, tracked or not', async () => {
+  const to = google.yesterday();
+  const at = (n) => `${google.addDays(to, -n)} 12:00:00`;
+  q.insertMarket(appId, 'de');
+  const kw = Number(q.insertKeyword(appId, 'de', 'gewohnheit').lastInsertRowid);
+  db.prepare('INSERT INTO rankings (keyword_id, listing_id, checked_at, rank) VALUES (?, ?, ?, 3)').run(kw, ios, at(1));
+  const snap = db.prepare("INSERT INTO snapshots (listing_id, country, fetched_at, title, version) VALUES (?, 'de', ?, ?, ?)");
+  snap.run(ios, at(6), 'Test', '1.0');
+  snap.run(ios, at(2), 'Test', '1.1');
+  snap.run(ios, at(1), 'Prüfung', '1.1');
+  const p = performance(listing(ios), 'all', 7);
+  assert.equal(p.totals.new_users, 3 * 10 * 7, 'US, DE and the users Google has no country for');
+  assert.equal(p.totals.revenue, 2 * 10 * 7);
+  assert.deepEqual([p.series[0].new_users, p.series[0].revenue], [30, 20]);
+  assert.equal(p.previous.new_users, 210);
+  assert.deepEqual(p.series.map((d) => d.top10), [null, 0, 0, 0, 1, 2, 2], 'both countries\' keywords');
+  assert.deepEqual(p.changes, [{ date: google.addDays(to, -3), label: 'Version 1.1, Subtitle changed' }, { date: google.addDays(to, -1), label: 'Name changed' }], 'one version, marked once');
+  assert.deepEqual(p.countries.map((c) => c.country).sort(), ['de', 'us']);
+  assert.equal(performance(listing(ios), 'us', 7).totals.new_users, 70, 'one country is still one country');
+
+  const { pickScope, buildContext } = await import('../src/ai.js');
+  assert.deepEqual([pickScope(appId, { country: 'all' }).country, pickScope(appId, { store: 'all' }).store], ['us', 'ios'], 'only where it\'s supported');
+  assert.equal(pickScope(appId, { country: 'all' }, true).country, 'all');
+  const ctx = buildContext(appId, { store: 'ios', country: 'all' }, { all: true, competitors: false, reviews: false });
+  assert.deepEqual(ctx.keywords.map((k) => k.term), ['gewohnheit (DE)', 'habit (US)']);
+});
+
+test('both stores together', async () => {
+  const to = google.yesterday();
+  const { pickScope, buildContext, tasks } = await import('../src/ai.js');
+  const both = pickScope(appId, { store: 'all', country: 'us' }, true).listing;
+  assert.equal(both.store, 'all');
+  const kw = q.keywords(appId, 'us', ios, 'ios').find((k) => k.term === 'habit').id;
+  db.prepare('INSERT INTO rankings (keyword_id, listing_id, checked_at, rank) VALUES (?, ?, ?, 2)').run(kw, android, `${google.addDays(to, -1)} 12:00:00`);
+
+  // Android has Firebase numbers here, but its AdMob app was never matched.
+  const p = performance(both, 'us', 7);
+  assert.deepEqual([p.totals.new_users, p.totals.daily_active, p.totals.revenue], [140, 200, 70]);
+  assert.deepEqual(p.only, { admob: ['ios'] }, 'says when a source covers one store');
+  assert.deepEqual(p.series.map((d) => d.top10), [null, 0, 0, 0, 1, 2, 2], 'the same keyword counts in each store');
+  assert.deepEqual(p.changes, [{ date: google.addDays(to, -3), label: 'iOS: Version 1.1, Subtitle changed' }]);
+  const snap = db.prepare("INSERT INTO snapshots (listing_id, country, fetched_at, version) VALUES (?, 'us', ?, ?)");
+  for (const id of [ios, android]) { snap.run(id, `${google.addDays(to, -2)} 12:00:00`, '1.1'); snap.run(id, `${google.addDays(to, -1)} 12:00:00`, '1.2'); }
+  assert.equal(performance(both, 'us', 7).changes.at(-1).label, 'Version 1.2', 'the same release on both stores is one label');
+  const us = p.countries.find((c) => c.country === 'us');
+  assert.deepEqual([us.keywords, us.top10, us.new_users], [2, 2, 140]);
+  assert.equal(performance(both, 'all', 7).totals.new_users, 2 * 3 * 10 * 7, 'with every country too');
+  assert.deepEqual(performance(listing(ios), 'us', 7).only, {}, 'nothing to say about a single store');
+
+  google.chooseLink(appId, 'android', 'admob', IDS.adAndroid);
+  await google.sync();
+  const all = performance(both, 'us', 7);
+  assert.deepEqual([all.totals.revenue, all.only], [140, {}]);
+
+  const ctx = buildContext(appId, { store: 'all', country: 'us' }, { all: true, competitors: false, reviews: false });
+  assert.deepEqual(ctx.keywords.map((k) => k.term), ['habit (Android)', 'habit (iOS)']);
+  assert.equal(ctx.app.ratings, undefined, 'ratings are per store');
+  const week = (w, low, high) => ({ week1: w, week2: w, week3: w, week4: w, low, high });
+  answer = { why: 'Steady.', watch: [], figures: { new_users: week(140, 500, 600), revenue: week(140, 500, 600) } };
+  await withClaude(() => tasks.projection(appId, { store: 'all', country: 'us' }));
+  assert.match(asked.at(-1).messages[0].content, /App Store \+ Google Play US/);
+  assert.equal(performance(both, 'us', 7).projection.saved.result.figures.new_users.last, 560);
+  assert.notEqual(performance(listing(android), 'us', 7).projection.saved?.result.figures.new_users.last, 560, 'kept apart from one store\'s');
+  google.chooseLink(appId, 'android', 'admob', '');
+});
+
+test('questions about a projection use it, and stay with it', async () => {
+  const scope = { store: 'ios', country: 'all' }, before = asked.length;
+  const ask = (question, text) => { answer = text; return withClaude(({ tasks }) => tasks.projection_ask(appId, scope, { question })); };
+  const project = (opts) => { answer = projection; return withClaude(({ tasks }) => tasks.projection(appId, scope, opts)); };
+  const prompt = () => asked.at(-1).messages[0].content;
+  const saved = () => performance(listing(ios), 'all', 7).projection.saved;
+
+  await assert.rejects(ask('Why?', 'x'), /Make a projection first/);
+  assert.equal(asked.length, before);
+  const week = (w, low, high) => ({ week1: w, week2: w, week3: w, week4: w, low, high });
+  // Claude Code sometimes puts the explanation in the wrong place.
+  const projection = { figures: { new_users: week(231, 800, 1000), revenue: week(154, 500, 700), why: 'Ranks are rising.', watch: ['a new release'] } };
+  await project();
+  assert.deepEqual([saved().result.why, saved().result.watch, saved().questions], ['Ranks are rising.', ['a new release'], []]);
+  assert.notEqual(performance(listing(ios), 'us', 7).projection.saved?.result.why, 'Ranks are rising.', 'not shown for one country');
+
+  await assert.rejects(ask('  ', 'x'), /Ask a question/);
+  await ask('What drives it?', 'Mostly **gewohnheit**.');
+  assert.match(prompt(), /new users\|231\|231\|231\|231\|924\|800\|1000\|840/, 'the projection itself');
+  assert.match(prompt(), /Reason given: Ranks are rising\./);
+  assert.match(prompt(), /Question about the PROJECTION: What drives it\?/);
+  assert.doesNotMatch(prompt(), /EARLIER QUESTIONS/);
+  await ask('And in January?', 'Lower ad prices.');
+  assert.match(prompt(), /Q: What drives it\?\nA: Mostly \*\*gewohnheit\*\*\./, 'follow-ups know what was said');
+  assert.deepEqual(saved().questions.map((x) => [x.question, x.answer]), [['What drives it?', 'Mostly **gewohnheit**.'], ['And in January?', 'Lower ad prices.']]);
+
+  await project({ force: true });
+  assert.deepEqual(saved().questions, [], 'a new projection starts fresh');
+  q.deleteMarket(appId, 'de');
 });
 
 test('an expired sign-in is flagged, and saved numbers stay visible', async () => {

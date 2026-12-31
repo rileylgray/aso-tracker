@@ -1,6 +1,7 @@
 // ASO Tracker front-end: vanilla JS, hash routing, no build step.
 // Routes: #/                         overview of every app × platform × country
 //         #/app/:id/:tab/:store/:cc  one app, on one platform, in one country
+//         (the performance tab also takes "all" for both platforms and for every country together)
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => (n == null ? '–' : Number(n).toLocaleString());
@@ -23,7 +24,7 @@ const COUNTRIES = {
   my: 'Malaysia', id: 'Indonesia', th: 'Thailand', za: 'South Africa', ae: 'UAE', sa: 'Saudi Arabia', tr: 'Turkey',
 };
 const flag = (cc) => cc.toUpperCase().replace(/./g, (ch) => String.fromCodePoint(127397 + ch.charCodeAt(0)));
-const ccLabel = (cc) => `${flag(cc)} ${cc.toUpperCase()}`;
+const ccLabel = (cc) => (cc === 'all' ? '🌍 All' : `${flag(cc)} ${cc.toUpperCase()}`);
 const local = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } },
@@ -197,11 +198,15 @@ async function renderApp(main, r) {
   const stores = app.listings.map((l) => l.store);
   const st = [r.store, remembered.store].find((s) => stores.includes(s)) || stores[0];
   const cc = [r.country, remembered.country].find((c) => app.markets.includes(c)) || app.markets[0];
-  if (r.store !== st || r.country !== cc) history.replaceState(null, '', appUrl(app.id, r.tab, st, cc));
-  local.set(`scope:${app.id}`, { store: st, country: cc });
+  // Performance can also add up both platforms and every country. The other tabs keep a real one, and coming back brings "All" back.
+  const perf = r.tab === 'performance', all = perf ? r.country === 'all' : !!remembered.all;
+  const both = stores.length > 1 && (perf ? r.store === 'all' : !!remembered.both);
+  const view = perf && all ? 'all' : cc, viewStore = perf && both ? 'all' : st;
+  if (r.store !== viewStore || r.country !== view) history.replaceState(null, '', appUrl(app.id, r.tab, viewStore, view));
+  local.set(`scope:${app.id}`, { store: st, country: cc, all, both });
   const listing = app.listings.find((l) => l.store === st);
   const s = listing?.snapshots?.[cc] || {};
-  const ctx = { app, listing, store: st, country: cc, tab: r.tab, qs: `store=${st}&country=${cc}` };
+  const ctx = { app, listing, store: viewStore, country: view, tab: r.tab, qs: `store=${viewStore}&country=${view}` };
 
   const tabs = [['keywords', 'Keywords'], ['performance', 'Performance'], ['competitors', 'Competitors'], ['reviews', 'Reviews'], ['history', 'History'], ['claude', 'Claude'], ['settings', 'Settings']];
   main.innerHTML = `
@@ -213,17 +218,19 @@ async function renderApp(main, r) {
           <div class="sub">${esc(s.subtitle || '')}</div>
           <div class="row small muted" style="margin-top:6px">
             <span>${esc(listing?.developer || '')}</span>
-            ${listing?.url ? `<a href="${esc(listing.url)}" target="_blank" rel="noopener">${STORE[st]} page ↗</a>` : ''}</div>
+            ${(viewStore === 'all' ? app.listings : [listing]).filter((l) => l?.url).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${STORE[l.store]} page ↗</a>`).join('')}</div>
         </div>
         <button class="btn" id="refreshApp">Refresh</button>
       </div>
       <div class="scope">
         <div class="seg" role="group" aria-label="Platform">
-          ${app.listings.map((l) => `<a class="${l.store === st ? 'active' : ''}" href="${appUrl(app.id, r.tab, l.store, cc)}">${STORE[l.store]}</a>`).join('')}
+          ${perf && stores.length > 1 ? `<a class="${both ? 'active' : ''}" href="${appUrl(app.id, r.tab, 'all', view)}" title="App Store and Google Play together">All</a>` : ''}
+          ${app.listings.map((l) => `<a class="${l.store === viewStore ? 'active' : ''}" href="${appUrl(app.id, r.tab, l.store, view)}">${STORE[l.store]}</a>`).join('')}
           ${stores.length < 2 ? `<a href="${appUrl(app.id, 'settings', st, cc)}" class="add" title="Add the other platform">+ ${STORE[stores[0] === 'ios' ? 'android' : 'ios']}</a>` : ''}
         </div>
         <div class="seg" role="group" aria-label="Country">
-          ${app.markets.map((c) => `<a class="${c === cc ? 'active' : ''}" href="${appUrl(app.id, r.tab, st, c)}" title="${esc(COUNTRIES[c] || c)} · ${app.keywords_by_country[c] || 0} keywords">${ccLabel(c)}</a>`).join('')}
+          ${perf ? `<a class="${all ? 'active' : ''}" href="${appUrl(app.id, r.tab, viewStore, 'all')}" title="Every country together, including ones you don't track">${ccLabel('all')}</a>` : ''}
+          ${app.markets.map((c) => `<a class="${c === view ? 'active' : ''}" href="${appUrl(app.id, r.tab, viewStore, c)}" title="${esc(COUNTRIES[c] || c)} · ${app.keywords_by_country[c] || 0} keywords">${ccLabel(c)}</a>`).join('')}
           <a href="${appUrl(app.id, 'settings', st, cc)}" class="add" title="Track another country">+ Country</a>
         </div>
       </div>
@@ -236,7 +243,7 @@ async function renderApp(main, r) {
         <div class="kpi"><div class="label">In top 10</div><div class="value" id="kpiTop">–</div></div>
       </div>`}
     </div>
-    <nav class="tabs">${tabs.map(([k, l]) => `<a href="${appUrl(app.id, k, st, cc)}" class="${k === r.tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
+    <nav class="tabs">${tabs.map(([k, l]) => `<a href="${k === 'performance' ? appUrl(app.id, k, both ? 'all' : st, all ? 'all' : cc) : appUrl(app.id, k, st, cc)}" class="${k === r.tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
     <section id="tab"></section>`;
 
   $('#refreshApp').onclick = async () => {
@@ -485,11 +492,12 @@ function watchGoogle(done) {
   }, 2000);
 }
 
-const expiredNotice = (g) => (g.expired ? `<div class="card notice"><div><b>Google signed you out.</b> The numbers below are from before that. If this happens every week, set your Google app to “In production” (README, section 7).</div><button class="btn primary" data-reconnect>Sign in again</button></div>` : '');
+const expiredNotice = (g) => (g.expired ? `<div class="card notice"><div><b>Google signed you out.</b> The numbers below are from before that. If this happens every week, your Google app is in “Testing”. README, section 7 shows how to stop that.</div><button class="btn primary" data-reconnect>Sign in again</button></div>` : '');
 const bindReconnect = (el, g) => { el.querySelectorAll('[data-reconnect]').forEach((b) => { b.onclick = () => busy(b, () => connectGoogle(Object.keys(g.sources))); }); };
 
 async function tabPerformance(el, ctx) {
   const { app, store: st, country: cc } = ctx;
+  const both = st === 'all', where = both ? 'the App Store and Google Play' : STORE[st];
   const days = [7, 28, 90].includes(local.get('perf:days')) ? local.get('perf:days') : 28;
   const p = await api(`/apps/${app.id}/performance?${ctx.qs}&days=${days}`);
   const g = p.google;
@@ -501,8 +509,8 @@ async function tabPerformance(el, ctx) {
     const settings = appUrl(app.id, 'settings', st, cc);
     el.innerHTML = `${expiredNotice(g)}<div class="card empty">${g.syncing
       ? '<h2><span class="spinner"></span> Getting your numbers from Google</h2><p>The last 180 days are being filled in. This usually takes under a minute, and the page updates by itself.</p>'
-      : p.linked ? `<h2>No numbers yet</h2><p>${esc(app.name)} on ${STORE[st]} is connected, but Google has nothing for it in the last 180 days. New numbers are picked up on every refresh.</p>${errors}`
-        : `<h2>Not matched on ${STORE[st]}</h2><p>No ${Object.keys(g.sources).map((k) => GOOGLE[k].name).join(' or ')} app on your Google account matches this listing. You can pick one in Settings.</p>${errors}<a class="btn" href="${settings}">Open Settings</a>`}</div>`;
+      : p.linked ? `<h2>No numbers yet</h2><p>${esc(app.name)} on ${where} is connected, but Google has nothing for it in the last 180 days. New numbers are picked up on every refresh.</p>${errors}`
+        : `<h2>Not matched on ${where}</h2><p>No ${Object.keys(g.sources).map((k) => GOOGLE[k].name).join(' or ')} app on your Google account matches this listing. You can pick one in Settings.</p>${errors}<a class="btn" href="${settings}">Open Settings</a>`}</div>`;
     return bindReconnect(el, g);
   }
 
@@ -518,8 +526,12 @@ async function tabPerformance(el, ctx) {
   };
   // A week of ranks makes a line worth reading; before that the chart shows Google's numbers only.
   const withRanks = p.rank_since && daysBetween(p.rank_since, p.to) >= 6;
-  const plots = [...(withRanks ? [['Keywords in top 10', 'top10']] : []), ...L.charts.map((k) => FIGURES[k].daily)];
+  const all = cc === 'all', tracked = app.markets.length > 4 ? `your ${app.markets.length} countries` : app.markets.map((c) => c.toUpperCase()).join(' + ');
+  const of = [both && 'both stores', all && tracked].filter(Boolean).join(', ');
+  const plots = [...(withRanks ? [[`${both ? 'Top 10 rankings' : 'Keywords in top 10'}${of && ` (${of})`}`, 'top10']] : []), ...L.charts.map((k) => FIGURES[k].daily)];
   const gap = p.countries.find((c) => !c.tracked && c.position <= 5);
+  // A source that's only there for one store would otherwise pass for the total of both.
+  const partly = Object.entries(p.only).map(([k, [s]]) => `<p class="check warn" style="margin:0">${GOOGLE[k].short} here: ${STORE[s]} only. ${GOOGLE[k].name} has no numbers for the ${STORE[s === 'ios' ? 'android' : 'ios']} version.</p>`).join('');
   const stale = p.sources.filter((k) => g.sources[k]?.error).map((k) => `<p class="check warn" style="margin:0">${GOOGLE[k].name} didn't update: ${esc(g.sources[k].error)}</p>`).join('');
 
   el.innerHTML = `<div class="stack">
@@ -528,18 +540,18 @@ async function tabPerformance(el, ctx) {
       <div class="seg" role="group" aria-label="Period">${[7, 28, 90].map((d) => `<a href="#" role="button" data-days="${d}" class="${d === days ? 'active' : ''}" aria-pressed="${d === days}">${d} days</a>`).join('')}</div>
       <span class="small muted">${shortDay(p.from)} to ${shortDay(p.to)}. Google can still adjust the last 3 days.${g.syncing ? ' <span class="spinner"></span> Updating…' : ''}</span>
     </div>
-    ${stale}
+    ${stale}${g.syncing ? '' : partly}
     ${p.has_data ? `<div class="tiles">${L.tiles.map((k) => `<div class="card tile" title="${FIGURES[k].title || ''}"><div class="muted">${FIGURES[k].label}</div><div class="value">${esc(val(k, p.totals[k]))}</div><div class="small muted">${delta(k)}</div></div>`).join('')}</div>
     <div class="card">
       <div class="row" style="justify-content:space-between;gap:4px 16px"><h2>${withRanks ? L.question : L.plain}</h2><div class="num" id="perfRead" aria-live="polite"></div></div>
       <div id="perfChart"></div>
-      <p class="small muted" style="margin:12px 0 0">${withRanks ? 'Changes to your listing are marked from History. Timing is a hint, not proof: Google doesn\'t say which keyword brought someone in.'
-        : app.keywords_by_country[cc] ? 'Your keyword ranks join this chart after a week of daily checks.' : `Track keywords in ${esc(countryName(cc))} and their ranks join this chart after a week.`}</p>
+      <p class="small muted" style="margin:12px 0 0">${withRanks ? `${both ? 'A keyword in the top 10 of both stores counts twice. ' : ''}Changes to your listing are marked from History. Timing is a hint, not proof: Google doesn't say which keyword brought someone in.`
+        : (all ? app.keyword_count : app.keywords_by_country[cc]) ? 'Your keyword ranks join this chart after a week of daily checks.' : `Track keywords${all ? '' : ` in ${esc(countryName(cc))}`} and their ranks join this chart after a week.`}</p>
     </div>
-    <div class="card" id="projection"></div>` : `<div class="card">No ${L.nothing} from ${esc(countryName(cc))} on ${STORE[st]} in this period.${p.countries.length ? ' Here\'s where they do come from.' : ''}</div>`}
+    <div class="card" id="projection"></div>` : `<div class="card">No ${L.nothing} from ${all ? 'any country' : esc(countryName(cc))} on ${where} in this period.${p.countries.length ? ' Here\'s where they do come from.' : ''}</div>`}
     ${p.countries.length ? `<div class="card table-wrap"><h2>${L.table}</h2>
       ${gap ? `<p style="margin:4px 0 0">${esc(countryName(gap.country))} is your #${gap.position} country for ${p.main === 'revenue' ? 'ad revenue' : 'new users'}, and you don't track it yet.</p>` : ''}
-      <table class="figures" style="margin-top:8px"><thead><tr><th>Country</th>${L.tiles.map((k) => `<th title="${FIGURES[k].title || ''}">${FIGURES[k].short || FIGURES[k].label}</th>`).join('')}<th title="At the latest rank check">In top 10 now</th></tr></thead>
+      <table class="figures" style="margin-top:8px"><thead><tr><th>Country</th>${L.tiles.map((k) => `<th title="${FIGURES[k].title || ''}">${FIGURES[k].short || FIGURES[k].label}</th>`).join('')}<th title="At the latest rank check${both ? ', each store counted' : ''}">In top 10 now</th></tr></thead>
       <tbody>${p.countries.map((c) => `<tr><td>${flag(c.country)} ${esc(countryName(c.country))}</td>${L.tiles.map((k) => `<td class="num">${k === p.main ? `<b>${esc(val(k, c[k]))}</b>` : esc(val(k, c[k]))}</td>`).join('')}
         <td class="num">${!c.tracked ? `<button class="btn small" data-track="${c.country}">+ Track country</button>` : c.keywords ? `${c.top10} of ${c.keywords}` : `<a href="${appUrl(app.id, 'keywords', st, c.country)}">Add keywords</a>`}</td></tr>`).join('')}</tbody></table></div>` : ''}
   </div>`;
@@ -646,14 +658,15 @@ const inWords = (keys) => keys.map((k, i) => (i ? FIGURES[k].label.toLowerCase()
 
 // Projections being made right now, so switching period or tab and back neither loses nor repeats one.
 const projecting = new Map();
+const asking = new Map(); // the same for questions about one
 
 /** The projection card: a button until you ask, then Claude's last answer. Nothing runs by itself. */
 function projectionCard(box, p, ctx, ai, note = '') {
   const { app, store: st, country: cc } = ctx, { ready, wait, outdated, saved } = p.projection;
-  const key = `${app.id}/${st}/${cc}`, busyNow = projecting.has(key);
+  const key = `${app.id}/${st}/${cc}`, busyNow = projecting.has(key), waitForAnswer = asking.has(key);
   const waiting = Object.entries(wait).map(([k, n]) => `${FIGURES[k].label}: can be projected ${n === 1 ? 'tomorrow' : `in ${n} days`}, once there are 14 days of numbers.`);
   const blocked = outdated ? `Google's numbers stop at ${shortDay(p.to)}. Refresh them first to make a new projection.` : !ready.length ? waiting.join('<br>') : ai?.provider === 'none' ? `Projections are made by Claude. ${esc(ai.help)}` : '';
-  const button = blocked ? '' : `<button class="btn ${saved ? '' : 'primary'}" id="project" ${busyNow ? 'disabled' : ''}>${busyNow ? '<span class="spinner"></span> Claude is projecting…' : saved ? 'Project again' : 'Project with Claude'}</button>`;
+  const button = blocked ? '' : `<button class="btn ${saved ? '' : 'primary'}" id="project" ${busyNow || waitForAnswer ? 'disabled' : ''}>${busyNow ? '<span class="spinner"></span> Claude is projecting…' : saved ? 'Project again' : 'Project with Claude'}</button>`;
   box.innerHTML = `<div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px 16px"><div style="flex:1;min-width:240px"><h2>Next 28 days</h2>
       <div class="small muted" style="margin-top:2px">${saved ? `${shortDay(addDay(saved.result.to, 1))} to ${shortDay(addDay(saved.result.to, 28))}, projected by Claude ${ago(saved.run.created_at)} from numbers up to ${shortDay(saved.result.to)}`
         : blocked || `Claude reads the last 6 months of numbers with your keyword ranks and listing changes, and projects ${inWords(ready).toLowerCase()}. It only runs when you press the button.`}</div></div>${button}</div>
@@ -661,12 +674,13 @@ function projectionCard(box, p, ctx, ai, note = '') {
     ${saved ? projectionView(saved.result) : ''}
     ${saved && blocked ? `<p class="small muted" style="margin:12px 0 0">${blocked}</p>` : ''}
     ${ready.length && waiting.length ? `<p class="small muted" style="margin:12px 0 0">${waiting.join('<br>')}</p>` : ''}
-    ${saved ? `<p class="small muted" style="margin:16px 0 0">An estimate, not a promise: it can't foresee new releases, being featured or sudden rank changes.${tokens(saved.run) ? ` Used ${tokens(saved.run)}.` : ''}</p>` : ''}`;
+    ${saved ? `<p class="small muted" style="margin:16px 0 0">An estimate, not a promise: it can't foresee new releases, being featured or sudden rank changes.${tokens(saved.run) ? ` Used ${tokens(saved.run)}.` : ''}</p><div class="run" id="projectionAsk"></div>` : ''}`;
+  if (saved) projectionQuestions($('#projectionAsk', box), p, ctx, ai, { redraw: () => projectionCard(box, p, ctx, ai), busyNow });
   if (saved) box.querySelectorAll('[data-outlook]').forEach((el) => drawOutlook(el, saved.result, el.dataset.outlook));
 
   const show = (work) => work.then((res) => {
     if (!box.isConnected) return;
-    projectionCard(box, { ...p, projection: { ...p.projection, saved: { result: res.result, run: res.run } } }, ctx, ai, res.cached
+    projectionCard(box, { ...p, projection: { ...p.projection, saved: { result: res.result, run: res.run, questions: res.cached ? saved?.questions || [] : [] } } }, ctx, ai, res.cached
       ? '<div class="row small muted" style="margin-top:8px">The numbers haven\'t changed since, so this is the same answer and used no tokens. <button class="btn small" id="projectAnew">Ask Claude again anyway</button></div>' : '');
   }, (e) => { if (box.isConnected) projectionCard(box, p, ctx, ai, `<p style="color:var(--bad);margin:8px 0 0">${esc(e.message)}</p>`); });
   const ask = (force) => {
@@ -679,6 +693,43 @@ function projectionCard(box, p, ctx, ai, note = '') {
   const start = $('#project', box), anew = $('#projectAnew', box);
   if (start) start.onclick = () => ask(false);
   if (anew) anew.onclick = () => ask(true);
+}
+
+/** Questions about the projection on screen, with Claude's answers. Only asks when you press the button. */
+function projectionQuestions(box, p, ctx, ai, { redraw, busyNow }) {
+  const { app, store: st, country: cc } = ctx, { questions } = p.projection.saved;
+  const key = `${app.id}/${st}/${cc}`, pending = asking.get(key);
+  if (ai?.provider === 'none' && !questions.length) return void box.remove();
+  box.innerHTML = `<h3>Ask about this projection</h3>
+    ${questions.map((x, i) => `<details class="run" ${i === questions.length - 1 && !pending ? 'open' : ''}><summary><b>${esc(x.question)}</b> · ${ago(x.created_at)}${tokens(x) ? ` · ${tokens(x)}` : ''}</summary><div class="md">${md(x.answer)}</div></details>`).join('')}
+    <div id="projectionNote" aria-live="polite">${pending ? `<p class="muted" style="margin:12px 0 0"><span class="spinner"></span> Claude is answering “${esc(pending.question)}”</p>` : ''}</div>
+    ${ai?.provider === 'none' ? '' : `<form class="row" style="margin-top:12px"><input type="text" maxlength="500" aria-label="Your question about this projection" placeholder="e.g. “What's behind this?” or “What if I reach the top 3 for my best keyword?”" style="flex:1;min-width:min(100%,240px)" ${pending || busyNow ? 'disabled' : ''}>
+      <button class="btn" ${pending || busyNow ? 'disabled' : ''}>Ask Claude</button></form>
+    <p class="small muted" style="margin:8px 0 0">Claude answers from this projection and the numbers behind it. It only runs when you press the button.</p>`}`;
+
+  const show = ({ question, work }) => work.then((res) => {
+    const { id, created_at, input_tokens, output_tokens } = res.run;
+    const old = questions.findIndex((x) => x.id === id);
+    if (old >= 0) questions.splice(old, 1); // asked before with the same numbers: the same answer, moved to the end
+    questions.push({ id, question, answer: res.result, created_at, input_tokens, output_tokens });
+    if (box.isConnected) redraw();
+  }, (e) => {
+    if (!box.isConnected) return;
+    projectionQuestions(box, p, ctx, ai, { redraw, busyNow });
+    $('input', box).value = question;
+    $('#projectionNote', box).innerHTML = `<p style="color:var(--bad);margin:12px 0 0">${esc(e.message)}</p>`;
+  });
+  if (pending) return void show(pending);
+  const form = $('form', box);
+  if (form) form.onsubmit = (e) => {
+    e.preventDefault();
+    const question = $('input', form).value.trim();
+    if (!question) return;
+    const work = api(`/apps/${app.id}/ai/projection_ask`, { body: { store: st, country: cc, question } }).finally(() => asking.delete(key));
+    asking.set(key, { question, work });
+    work.then((res) => { if (!res.cached) loadStatus(); }, () => {});
+    redraw();
+  };
 }
 
 /** Claude's projection: each figure with its range and chart, why, and what could change it. */
@@ -741,16 +792,16 @@ function connectScreen(el, g) {
     <fieldset class="picks"><legend>What do you use? Either one is enough.</legend>
       ${Object.entries(GOOGLE).map(([k, s]) => `<label><input type="checkbox" value="${k}" ${picked.has(k) ? 'checked' : ''}><span><b>${s.name}</b><br><span class="muted">${s.what}</span></span></label>`).join('')}</fieldset>
     <ol class="steps">
-      <li><b>Turn on the Google APIs</b><div class="muted" id="apiList"></div></li>
-      <li><b>Add your own Google keys</b><div class="muted">Create an ${out(`${console_}/auth/clients`, 'OAuth client')} of type <b>Desktop app</b>. Then set the app to <b>In production</b> under ${out(`${console_}/auth/audience`, 'Audience')}, or Google signs you out every 7 days.</div>
+      <li><b>Create your own Google keys</b><div class="muted">Open ${out(`${console_}/auth/overview/personal`, 'Personal mode')} with the Google account that has your apps, since only that account can sign in. Create a new project, pick <b>Desktop app</b> and press Continue.</div>
         ${g.keys_found ? '<div class="check ok" style="margin-top:6px">✓ Keys found in .env</div>' : '<div class="muted" style="margin-top:6px">Put both values in a file called .env in the aso-tracker folder, then restart:</div><pre class="paste" style="margin:6px 0 0;font-size:13px">GOOGLE_CLIENT_ID=\nGOOGLE_CLIENT_SECRET=</pre>'}</li>
+      <li><b>Turn on the Google APIs</b><div class="muted" id="apiList"></div></li>
       <li><b>Sign in once</b><div class="muted">Your apps are matched automatically and the last 180 days are filled in. You stay signed in after restarts.</div>
         <div class="row" style="margin-top:10px"><button class="btn primary" id="connectGoogle">Connect Google</button><span class="small muted" id="connectHint"></span></div></li>
     </ol>
     <p class="small muted" style="margin:16px 0 0">Step-by-step help: ${out('https://github.com/rileylgray/aso-tracker#7-connect-firebase-and-admob', 'README, section 7')}</p></div>`;
   const update = () => {
     const apis = [...picked].flatMap((k) => APIS[k]);
-    $('#apiList').innerHTML = apis.length ? `In a Google Cloud project, open each one and click Enable: ${apis.map(([name, id]) => out(`${console_}/apis/library/${id}`, name)).join(', ')}.` : 'Pick Firebase, AdMob or both above to see what to turn on.';
+    $('#apiList').innerHTML = apis.length ? `In the same project, open each one and click Enable: ${apis.map(([name, id]) => out(`${console_}/apis/library/${id}`, name)).join(', ')}.` : 'Pick Firebase, AdMob or both above to see what to turn on.';
     $('#connectGoogle').disabled = !g.keys_found || !picked.size;
     $('#connectHint').textContent = !g.keys_found ? 'Turns on once your keys are found.' : picked.size ? '' : 'Pick at least one above.';
   };
@@ -928,7 +979,7 @@ async function tabClaude(el, ctx) {
   const { app, store: st, country: cc } = ctx;
   const ai = state.status?.ai || (await loadStatus())?.ai;
   const runs = await api(`/apps/${app.id}/ai`);
-  const label = { keywords: 'Keyword suggestions', rewrite: 'Listing rewrite', metadata: 'Metadata ideas', reviews: 'Review analysis', projection: 'Projection', ask: 'Question' };
+  const label = { keywords: 'Keyword suggestions', rewrite: 'Listing rewrite', metadata: 'Metadata ideas', reviews: 'Review analysis', projection: 'Projection', projection_ask: 'Projection question', ask: 'Question' };
   el.innerHTML = `<div class="stack">
     ${ai?.provider === 'none' ? `<div class="card" style="border-color:var(--warn)"><b>Claude isn't connected.</b> <span class="muted">${esc(ai.help)}</span></div>` : `<p class="small muted" style="margin:0">Using ${ai?.provider === 'api' ? `the Anthropic API (${esc(ai.model)})` : 'your Claude Code login'}. Claude sees this app's <b>${STORE[st]}</b> data for <b>${esc(COUNTRIES[cc] || cc.toUpperCase())}</b>: metadata, keywords, competitors and recent reviews. Switch platform or country above to change that.</p>`}
     ${ai?.usage_30d?.runs ? `<p class="small muted" style="margin:0">Last 30 days: ${ai.usage_30d.runs} Claude runs, ${ktok(ai.usage_30d.input_tokens)} input + ${ktok(ai.usage_30d.output_tokens)} output tokens. Identical requests within 24h reuse the earlier answer at no cost.</p>` : ''}
@@ -946,7 +997,7 @@ async function tabClaude(el, ctx) {
       <input type="text" id="question" placeholder="Ask anything, e.g. “Why did I drop this week?” or “Which keywords should I stop tracking?”" style="flex:1;min-width:240px">
       <button class="btn primary" id="askBtn">Ask Claude</button></div></div>
     <div class="card" id="aiOut" hidden></div>
-    ${runs.length ? `<div class="card"><h3>Earlier results</h3>${runs.map((r) => `<details class="run"><summary>${label[r.kind] || r.kind}${r.input ? `: “${esc(r.input.slice(0, 80))}”` : ''} · ${r.store ? STORE[r.store] : ''} ${r.country ? r.country.toUpperCase() : ''} · ${ago(r.created_at)}${r.input_tokens != null ? ` · ${ktok(r.input_tokens + r.output_tokens)} tokens` : ''}</summary>
+    ${runs.length ? `<div class="card"><h3>Earlier results</h3>${runs.map((r) => `<details class="run"><summary>${label[r.kind] || r.kind}${r.input ? `: “${esc(r.input.slice(0, 80))}”` : ''} · ${r.store === 'all' ? 'both stores' : r.store ? STORE[r.store] : ''} ${r.country === 'all' ? 'all countries' : r.country ? r.country.toUpperCase() : ''} · ${ago(r.created_at)}${r.input_tokens != null ? ` · ${ktok(r.input_tokens + r.output_tokens)} tokens` : ''}</summary>
       <div class="md">${r.kind === 'keywords' ? keywordList(JSON.parse(r.output || '{}'), false, r.country) : r.kind === 'rewrite' ? rewriteView(JSON.parse(r.output || '{}'), r.id) : r.kind === 'projection' ? projectionView(JSON.parse(r.output), false) : md(r.output)}</div></details>`).join('')}</div>` : ''}
   </div>`;
 

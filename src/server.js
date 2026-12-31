@@ -45,10 +45,10 @@ const mustApp = (id) => {
   if (!a) throw fail('App not found', 404);
   return a;
 };
-/** Which platform listing + country a request is about (defaults: first of each). */
-const scope = (appId, src) => {
+/** Which platform listing + country a request is about (defaults: first of each). `all`: store=all and country=all are allowed. */
+const scope = (appId, src, all = false) => {
   try {
-    const s = ai.pickScope(appId, { store: src.store, country: src.country });
+    const s = ai.pickScope(appId, { store: src.store, country: src.country }, all);
     return { listing: s.listing, store: s.store, country: s.country };
   } catch (e) {
     throw fail(e.message);
@@ -87,10 +87,10 @@ app.delete('/api/google', h(async () => { await google.disconnect(); }));
 app.post('/api/google/rediscover', h(() => { google.sync({ rediscover: true }).catch(() => {}); }));
 app.get('/api/apps/:id/performance', h((req) => {
   const a = mustApp(req.params.id);
-  const s = scope(a.id, req.query);
+  const s = scope(a.id, req.query, true);
   const days = [7, 28, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 28;
   const st = google.status();
-  return { google: st, linked: q.googleLinks(s.listing.id).some((l) => l.external_id), ...(st.connected ? performance(s.listing, s.country, days) : { sources: [] }) };
+  return { google: st, linked: (s.listing.listings || [s.listing]).some(({ id }) => q.googleLinks(id).some((l) => l.external_id)), ...(st.connected ? performance(s.listing, s.country, days) : { sources: [] }) };
 }));
 app.get('/api/apps/:id/google', h((req) => google.appLinks(mustApp(req.params.id).id)));
 app.put('/api/apps/:id/google', h((req) => { google.chooseLink(mustApp(req.params.id).id, req.body?.store, req.body?.source, req.body?.external_id); }));
@@ -176,7 +176,7 @@ app.get('/api/apps/:id/ai', h((req) => q.aiRuns(mustApp(req.params.id).id)));
 app.post('/api/apps/:id/ai/:task', h(async (req) => {
   const a = mustApp(req.params.id);
   const task = req.params.task;
-  if (!['keywords', 'rewrite', 'reviews', 'projection', 'ask'].includes(task)) throw fail('Unknown AI task');
+  if (!['keywords', 'rewrite', 'reviews', 'projection', 'projection_ask', 'ask'].includes(task)) throw fail('Unknown AI task');
   const { store, country, question, force, include_description } = req.body || {};
   const out = await ai.tasks[task](a.id, { store, country }, { question, force: !!force, options: { includeDescription: !!include_description } });
   return { ...out, provider: ai.provider() };
